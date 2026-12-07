@@ -1,0 +1,150 @@
+#
+# BSD 3-Clause License
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Host must already provide: IOMMU, NIC bound to vfio-pci, 2 MiB hugepages.
+# Requires the pinned MTL clone at ../Media-Transport-Library (commit 7bee2423).
+#   docker compose build                      # base images + dvledtx + dvledrx
+#   docker compose build dvledtx dvledrx      # after app code changes (only app stages rebuild)
+#   docker compose up -d --no-build mtl-manager
+#   TX_CONFIG=<file> docker compose up -d --no-build dvledtx
+#   RX_CONFIG=<file> docker compose up -d --no-build dvledrx
+
+x-proxy-args: &proxy-args
+  HTTP_PROXY: ${HTTP_PROXY:-${http_proxy:-}}
+  HTTPS_PROXY: ${HTTPS_PROXY:-${https_proxy:-}}
+  NO_PROXY: ${NO_PROXY:-${no_proxy:-}}
+  http_proxy: ${http_proxy:-${HTTP_PROXY:-}}
+  https_proxy: ${https_proxy:-${HTTPS_PROXY:-}}
+  no_proxy: ${no_proxy:-${NO_PROXY:-}}
+
+x-mtl-runtime: &mtl-runtime
+  image: dvled/mtl-ffmpeg:ubuntu24.04
+  init: true
+  # SIGINT lets the app/MTL release NIC queues cleanly; unclean exits can hang E610 TX on next start.
+  stop_signal: SIGINT
+  ulimits:
+    memlock:
+      soft: -1
+      hard: -1
+  cap_add:
+    - SYS_NICE
+    - IPC_LOCK
+
+x-x11-env: &x11-env
+  DISPLAY: ${DVLED_DISPLAY:-:0}
+  XAUTHORITY: /tmp/.Xauthority
+
+services:
+  # MTL's own Dockerfile (pinned clone at ../Media-Transport-Library), builder stage only.
+  mtl-builder:
+    build:
+      context: ../Media-Transport-Library
+      dockerfile: docker/ubuntu24.dockerfile
+      target: builder
+      args:
+        <<: *proxy-args
+    image: mtl:ubuntu24-builder
+
+  # Base dev image (toolchain + MTL/DPDK/FFmpeg headers); app Dockerfiles build on it.
+  mtl-dev:
+    build:
+      context: ..
+      dockerfile: docker/mtl-ffmpeg.dockerfile
+      target: ffmpeg-builder
+      additional_contexts:
+        mtl-builder: service:mtl-builder
+      args:
+        <<: *proxy-args
+    image: dvled/mtl-dev:ubuntu24.04
+
+  mtl-ffmpeg:
+    <<: *mtl-runtime
+    build:
+      context: ..
+      dockerfile: docker/mtl-ffmpeg.dockerfile
+      target: runtime
+      additional_contexts:
+        mtl-builder: service:mtl-builder
+      args:
+        <<: *proxy-args
+        USER_UID: ${USER_UID:-1000}
+        USER_GID: ${USER_GID:-1000}
+        VFIO_GID: ${VFIO_GID:-1002}
+    container_name: mtl-ffmpeg
+    stdin_open: true
+    tty: true
+    devices:
+      - /dev/vfio:/dev/vfio
+    volumes:
+      # MtlManager socket; MTL falls back to a local lcore lock when no manager runs.
+      - /var/run/imtl:/var/run/imtl
+      - ${MEDIA_DIR:-/tmp}:/media:ro
+
+  dvledtx:
+    <<: *mtl-runtime
+    build:
+      context: ..
+      dockerfile: docker/dvledtx.dockerfile
+      additional_contexts:
+        mtl-dev: service:mtl-dev
+        mtl-runtime: service:mtl-ffmpeg
+      args:
+        <<: *proxy-args
+        ENABLE_MTL_TX: ${ENABLE_MTL_TX:-false}
+    image: dvled/dvledtx:ubuntu24.04
+    container_name: dvledtx
+    # Host IPC lets x11grab use MIT-SHM with the host Xorg (screen_capture configs).
+    ipc: host
+    group_add:
+      - "${RENDER_GID:-992}"
+    environment:
+      <<: *x11-env
+    devices:
+      - /dev/vfio:/dev/vfio
+      - /dev/dri:/dev/dri
+    volumes:
+      - /var/run/imtl:/var/run/imtl
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ${XAUTH_FILE:-/run/user/1000/gdm/Xauthority}:/tmp/.Xauthority:ro
+      - ${TX_CONFIG_DIR:-../dvledtx/config}:/opt/dvled/dvledtx/config:ro
+      # Same path inside, so absolute tx_url paths in configs resolve unchanged.
+      - ${MEDIA_DIR:-/tmp}:${MEDIA_DIR:-/tmp}:ro
+    command: ["--config", "/opt/dvled/dvledtx/config/${TX_CONFIG:-tx_fullhd_single_session_noptp.json}"]
+
+  dvledrx:
+    <<: *mtl-runtime
+    build:
+      context: ..
+      dockerfile: docker/dvledrx.dockerfile
+      additional_contexts:
+        mtl-dev: service:mtl-dev
+        mtl-runtime: service:mtl-ffmpeg
+      args:
+        <<: *proxy-args
+    image: dvled/dvledrx:ubuntu24.04
+    container_name: dvledrx
+    # Host IPC lets the renderer use MIT-SHM with the host Xorg instead of slow XPutImage.
+    ipc: host
+    environment:
+      <<: *x11-env
+    devices:
+      - /dev/vfio:/dev/vfio
+    volumes:
+      - /var/run/imtl:/var/run/imtl
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ${XAUTH_FILE:-/run/user/1000/gdm/Xauthority}:/tmp/.Xauthority:ro
+      - ${RX_CONFIG_DIR:-../dvledrx/config}:/opt/dvled/dvledrx/config:ro
+    command: ["--config", "/opt/dvled/dvledrx/config/${RX_CONFIG:-rx_fullhd_1session.json}"]
+
+  # Shares lcores between MTL instances in different containers via /var/run/imtl/mtl_manager.sock.
+  mtl-manager:
+    image: dvled/mtl-ffmpeg:ubuntu24.04
+    container_name: mtl-manager
+    user: root
+    init: true
+    stop_signal: SIGINT
+    command: ["MtlManager"]
+    volumes:
+      - /var/run/imtl:/var/run/imtl
