@@ -61,12 +61,12 @@ Both apps are thin layers over the Media Transport Library (MTL). Most runtime b
    3. a different MTL commit or build flag, as advice to the user;
    4. only as a last resort, an MTL source change: present the diff and the reason, and **wait for explicit user approval** before editing.
    - Never edit, rebuild or install MTL (or DPDK) silently. Before finishing, confirm `git -C ../Media-Transport-Library status --short` shows only approved changes.
-   - The `mt_dev.c` ixgbe timesync patch in known issue #4 is the only approved MTL change so far. It is applied by the user for E610 PTP.
+   - No MTL change is approved. The `mt_dev.c` ixgbe timesync patch for E610 PTP (known issue #19) is a proposal still under discussion; apply it only if the user explicitly asks.
    - Prefer reporting MTL bugs upstream (OpenVisualCloud/Media-Transport-Library) over carrying local patches.
 
 ## Build
 
-Requires FFmpeg libs, MTL (`pkg-config --modversion mtl` → 26.09.x) and DPDK installed system-wide; dvledrx also needs X11, Xext, Xrandr, json-c, zlib.
+Requires FFmpeg libs, MTL at commit [`7bee242`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/7bee24231c864d12da6db2c2ffbfd3986717af5a) (`pkg-config --modversion mtl` → 26.01.0.DEV) and DPDK 26.03 with MTL patches installed system-wide; dvledrx also needs X11, Xext, Xrandr, json-c, zlib.
 
 ```bash
 bash scripts/build.sh                       # default: FFmpeg mtl_st20p TX path
