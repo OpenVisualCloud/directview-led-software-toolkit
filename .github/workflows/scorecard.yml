@@ -25,6 +25,7 @@ jobs:
   scorecard:
     name: Scorecard Analysis
     runs-on: ubuntu-latest
+    environment: scorecard
     permissions:
       security-events: write   # upload SARIF results to Security tab
       id-token: write           # required for keyless signing via Sigstore
