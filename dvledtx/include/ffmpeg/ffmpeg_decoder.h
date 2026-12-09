@@ -52,13 +52,35 @@ int ffmpeg_resolve_sws_threads(void);
  * ---------------------------------------------------------------------- */
 
 /* Load a video source for ctx.  For .yuv/.raw files: reads into
- * ctx->source_buffer (raw path).  For everything else: opens the FFmpeg
+ * ctx->source_buffer (raw path).  For input_mode "rtsp": starts a live
+ * source (ctx->live).  For everything else: opens the FFmpeg
  * H.264 decoder (sets ctx->use_ffmpeg = true). */
 int  load_video_source(struct st20p_tx_ctx* ctx, const char* filename);
 
 /* Release FFmpeg input decoder resources held by ctx (use_ffmpeg path).
  * Safe to call even when ctx->use_ffmpeg is false. */
 void close_ffmpeg_source(struct st20p_tx_ctx* ctx);
+
+/* -------------------------------------------------------------------------
+ * Live network source (input_mode "rtsp")
+ * ---------------------------------------------------------------------- */
+
+/* Start a background thread that connects to app->tx_url, decodes and
+ * converts every frame, and reconnects whenever the stream drops.
+ * Returns immediately; *out_frame receives a black frame at the transport
+ * resolution, owned by the caller and released with av_frame_free().
+ * Credentials may come from DVLEDTX_RTSP_USERNAME / DVLEDTX_RTSP_PASSWORD.
+ * Returns NULL on allocation or thread-creation failure. */
+struct live_source* live_source_start(const struct dvledtx_context* app,
+                                      const char* log_prefix, AVFrame** out_frame);
+
+/* Swap *frame for the newest captured frame. Never blocks. Returns false
+ * when nothing new arrived since the last call; *frame is then unchanged
+ * and should be sent again. */
+bool live_source_take(struct live_source* ls, AVFrame** frame);
+
+/* Stop the capture thread and free the source. NULL-safe. */
+void live_source_stop(struct live_source* ls);
 
 /* -------------------------------------------------------------------------
  * Per-frame decode (single-session path)

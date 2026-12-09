@@ -37,9 +37,14 @@ struct dvledtx_config {
   uint32_t scale_height;  /* 0 = no scaling (use source height) */
   int      fps;
   char     fmt[32];         /* e.g. "yuv422p10le" */
-  char     input_mode[32];  /* "file" (default) or "screen_capture" */
+  char     input_mode[32];  /* "file" (default), "screen_capture" or "rtsp" */
   char     screen_input[128]; /* x11grab source, e.g. ":0.0+0,0" */
   char     tx_url[256];
+
+  /* RTSP input options (input_mode "rtsp") */
+  char     rtsp_transport[8];  /* "tcp" (default) or "udp" */
+  int      rtsp_timeout_ms;
+  int      rtsp_reconnect_ms;
 
   /* optional top-level "hwaccel" — hardware decode of the input stream */
   bool hwaccel;             /* true = try VA-API, fall back to CPU (default false) */

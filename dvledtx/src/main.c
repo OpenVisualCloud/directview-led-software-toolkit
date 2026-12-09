@@ -18,6 +18,7 @@
  * path, and the x11grab screen-capture input decoder used by the MTL-native
  * TX path (ENABLE_MTL_TX). */
 #include <libavdevice/avdevice.h>
+#include <libavformat/avformat.h>
 #include <libavutil/log.h>
 #include "app_context.h"
 #include "util/config_reader.h"
@@ -178,6 +179,7 @@ int main(int argc, char** argv) {
   session_manager_t session_manager;
   int ret = 0;
   bool ptp_failed = false;
+  bool net_inited = false;
   FILE *log_fp = NULL;
   memset(&app, 0, sizeof(app));
 
@@ -300,6 +302,9 @@ int main(int argc, char** argv) {
    * which lives in libavdevice, and for the x11grab screen-capture input
    * decoder used by both TX paths) */
   avdevice_register_all();
+  /* Needed by network inputs (input_mode "rtsp"). */
+  avformat_network_init();
+  net_inited = true;
 
   /* I-3: Suppress verbose FFmpeg internal logging in production to avoid
    * leaking internal paths or memory addresses via av_strerror output. */
@@ -357,6 +362,7 @@ cleanup:
   session_manager_cleanup(&session_manager);
   LOG_INFO("dvledtx shutdown complete");
 cleanup_logger:
+  if (net_inited) avformat_network_deinit();
   /* app was zeroed at start, so this is safe on every exit path */
   dvledtx_context_free(&app);
   /* Cleanup logger */

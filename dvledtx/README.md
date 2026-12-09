@@ -1,6 +1,6 @@
 # dvledtx — Transmitter
 
-dvledtx reads a video source (a file such as MP4, or a live X11 screen), decodes it with FFmpeg,
+dvledtx reads a video source (a file such as MP4, a live RTSP stream, or a live X11 screen), decodes it with FFmpeg,
 optionally scales it, and transmits uncompressed frames over IP using SMPTE ST 2110-20 through the
 Media Transport Library (MTL). Multiple crop regions of the same frame can be transmitted
 simultaneously as independent RTP streams — enabling tiled LED walls where each panel receives
@@ -23,6 +23,7 @@ its own portion of the frame.
   - [Sample Configurations](#sample-configurations)
   - [PTP Timing](#ptp-timing)
   - [Hardware Decode (VA-API)](#hardware-decode-va-api)
+  - [RTSP Stream Input](#rtsp-stream-input)
   - [Screen Capture](#screen-capture)
 - [Logging](#logging)
 - [Supported Formats](#supported-formats)
@@ -35,7 +36,7 @@ its own portion of the frame.
 - **ST 2110-20 video transmission** of uncompressed video
 - **Multi-session**: several crop regions of one source sent as independent streams
 - **Multi-NIC**: up to 8 interfaces, each session selects its NIC
-- **File or screen-capture input** (`x11grab`)
+- **File, RTSP stream or screen-capture input** (`x11grab`)
 - **Scaling** (up or down) before cropping, up to 3840×2160
 - **Optional PTP-paced transmission** via MTL's built-in PTP client
 - **Optional VA-API hardware decode** with automatic CPU fallback
@@ -101,8 +102,11 @@ dvledtx is configured entirely by a JSON file passed with `--config`. Sample fil
 | | `dip` | Destination **multicast** IP address (224.0.0.0/4) |
 | **video** | `width` | Source frame width in pixels |
 | | `height` | Source frame height in pixels |
-| | `input_mode` | (Optional) `file` (default) or `screen_capture` |
-| | `tx_url` | Path to the source video file (`input_mode: file`) |
+| | `input_mode` | (Optional) `file` (default), `rtsp` or `screen_capture` |
+| | `tx_url` | Path to the source video file (`input_mode: file`), or the `rtsp://` URL (`input_mode: rtsp`). Max 255 characters. |
+| | `rtsp_transport` | (Optional) `tcp` (default) or `udp`. See [RTSP Stream Input](#rtsp-stream-input). |
+| | `rtsp_timeout_ms` | (Optional) No video for this long means the stream is lost, 500..60000. Default `5000` |
+| | `rtsp_reconnect_ms` | (Optional) First reconnect delay, 100..30000; doubles on each failure up to 10 s. Default `1000` |
 | | `screen_input` | (Optional) x11grab source `<display>[+<x>,<y>]` (`input_mode: screen_capture`). Default `:0.0+0,0` |
 | **tx_video** | `scale_width` | (Optional) Output width after scaling. See [Video Scaling](#video-scaling). |
 | | `scale_height` | (Optional) Output height after scaling |
@@ -125,6 +129,8 @@ The config is validated at start-up; on error dvledtx logs the offending field a
 - Source and scaled sizes are limited to 3840×2160; `video.width` must be even for YUV formats.
 - `scale_width` and `scale_height` must be set together.
 - `tx_url` must exist and be readable for `input_mode: file`.
+- For `input_mode: rtsp`, `tx_url` must start with `rtsp://`, name a host and contain no spaces or
+  control characters. An `rtsp://` URL with `input_mode: file` is rejected.
 - Crops must lie inside the source frame — or the **scaled** frame when scaling is set — and
   respect the format's chroma alignment (even `x`/`w` for 4:2:2, even `x`/`y`/`w`/`h` for 4:2:0).
 - `nic_index` must refer to an existing interface; two sessions on the same NIC cannot share a
@@ -205,6 +211,7 @@ Edit `interfaces[].name`, the IP addresses and `tx_url` for your setup before us
 | [`tx_4k_multi_session.json`](config/tx_4k_multi_session.json) | 4K file | 1920×1080 | 3 | 1 | `yuv422p10le` | Downscale then split |
 | [`tx_fullhd_screen_capture.json`](config/tx_fullhd_screen_capture.json) | X11 `:99` | 1920×1080 | 1 | 1 | `yuv422p10le` | Screen capture |
 | [`tx_fullhd_screen_capture_multi_session.json`](config/tx_fullhd_screen_capture_multi_session.json) | X11 `:99` | 1920×1080 | 3 | 1 | `yuv422p10le` | Screen capture split into 3 strips |
+| [`tx_fullhd_rtsp.json`](config/tx_fullhd_rtsp.json) | RTSP camera | 1920×1080 | 2 | 1 | `yuv422p10le` | Live stream split into 2 halves, `hwaccel: true` |
 
 ### PTP Timing
 
@@ -322,6 +329,70 @@ Confirm which path was taken from the startup log:
 > — where MTL pacing and colour conversion dominate — enabling it is not expected to change
 > end-to-end CPU usage or achievable frame rate. Treat it as a way to free CPU cycles for other
 > work on the host, not as a throughput optimisation.
+
+### RTSP Stream Input
+
+Set `video.input_mode` to `rtsp` to transmit a live camera or encoder stream. Any codec FFmpeg can
+decode works (typically H.264 or H.265), and `hwaccel` applies as for files.
+
+[`config/tx_fullhd_rtsp.json`](config/tx_fullhd_rtsp.json):
+
+```json
+"video": {
+  "width": 1920,
+  "height": 1080,
+  "input_mode": "rtsp",
+  "tx_url": "rtsp://192.168.1.10:8554/cam1",
+  "rtsp_transport": "tcp",
+  "rtsp_timeout_ms": 5000,
+  "rtsp_reconnect_ms": 1000
+}
+```
+
+**How it behaves**
+
+- The stream is scaled to `video.width`×`video.height` (or `scale_width`×`scale_height`), so the
+  camera resolution does not have to match the config.
+- Transmission starts immediately with **black** frames and switches to the stream as soon as it
+  connects. dvledtx never waits for, or exits because of, the camera.
+- TX always runs at `tx_video.fps`. A capture thread keeps only the newest decoded frame: if the
+  camera is slower, frames are repeated; if it is faster or bursts after a stall, older frames
+  are dropped. Latency therefore stays bounded instead of growing.
+- If the stream ends, errors, or delivers no video for `rtsp_timeout_ms`, the last frame stays on
+  the wall while dvledtx reconnects, waiting `rtsp_reconnect_ms` and doubling up to 10 s between
+  attempts. The log reports `stream lost` and, on recovery, `opened 'rtsp://...'`; at shutdown it
+  prints how many frames were decoded, sent, repeated and dropped, and how many reconnects happened.
+- Shutdown (Ctrl+C, `SIGTERM`, `docker stop`) interrupts any blocking network read, so it
+  completes promptly even when the camera is unreachable.
+
+**Transport**
+
+`tcp` (default) carries RTP inside the RTSP connection. It is the reliable choice and the only
+one that works through NAT, including Docker bridge networking. `udp` has lower overhead but needs
+the camera to reach the RTP ports dvledtx opens, so use it only on a flat network or with
+`--network host`.
+
+**Credentials**
+
+Prefer environment variables over putting credentials in the config file:
+
+```bash
+export DVLEDTX_RTSP_USERNAME=admin
+export DVLEDTX_RTSP_PASSWORD='s3cr3t'
+./build/dvledtx/dvledtx --config dvledtx/config/tx_fullhd_rtsp.json
+```
+
+They override any `user:password@` in `tx_url` and may contain any character. Credentials are
+never logged — URLs are shown as `rtsp://***@host/...`. A `tx_url` with embedded credentials still
+works but logs a warning.
+
+**Network placement**
+
+The camera must be reached through a kernel-managed interface, never one of the NICs in
+`interfaces[]` (those are bound to DPDK). This adds a network input to the transmitter: review
+the trust model in [docs/assumptions.md](../docs/assumptions.md) before deploying.
+
+`rtsps://` (RTSP over TLS) is not supported.
 
 ### Screen Capture
 
@@ -652,6 +723,19 @@ correct build: `export LD_LIBRARY_PATH=/path/to/vaapi-ffmpeg/lib`.
   packages and rebuild FFmpeg.
 - Blank or wrong frames — the desktop is running Wayland; see
   [Ensuring an X11 Session](#ensuring-an-x11-session).
+
+### RTSP stream stays black or keeps reconnecting
+
+Check the stream from the same host first: `ffprobe -rtsp_transport tcp rtsp://<host>/<path>`.
+
+| Log message | Cause | Fix |
+|-------------|-------|-----|
+| `stream unavailable (Connection refused)` / `(Connection timed out)` | Camera unreachable from this host | Check routing via the management/ingest interface, the port, and firewalls |
+| `stream unavailable (Server returned 401 Unauthorized)` or `(Invalid data found when processing input)` | Wrong or missing credentials | Set `DVLEDTX_RTSP_USERNAME` / `DVLEDTX_RTSP_PASSWORD` |
+| `stream unavailable (Server returned 404 Not Found)` | Wrong path, or the camera is not publishing | Check the path in `tx_url` |
+| `stream unavailable (no video received while probing the stream)` | Server answers but sends no video | Check the camera; with `udp`, check that RTP can reach this host (or switch to `tcp`) |
+| `no data for <N> ms` / `no video frame for <N> ms` | Stream stalled mid-run | Network or camera issue; raise `rtsp_timeout_ms` for very lossy links |
+| `this FFmpeg build has no 'rtsp' demuxer` | FFmpeg built without network support | Rebuild FFmpeg with the `rtsp` demuxer; verify with `ffmpeg -demuxers \| grep rtsp` |
 
 ### PTP enabled but transmission stalls or exits
 
