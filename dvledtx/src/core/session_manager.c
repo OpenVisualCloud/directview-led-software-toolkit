@@ -278,7 +278,7 @@ int session_manager_init(session_manager_t* manager, struct dvledtx_context* app
 
   /* Use shared decoder only when > 1 session and source needs decoding */
   bool use_shared = (app->st20p_sessions > 1 &&
-                     (app->use_screen_capture == true ||
+                     (app->use_screen_capture == true || app->use_rtsp == true ||
                       (strlen(app->tx_url) > 0 && is_raw_yuv(app->tx_url) == false)));
 
   if (use_shared) {

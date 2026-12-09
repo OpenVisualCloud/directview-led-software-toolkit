@@ -26,6 +26,7 @@
 
 // Forward declarations
 struct dvledtx_context;
+struct live_source;
 
 /*
  * Shared decode context - ONE decoder feeds ALL N TX sessions.
@@ -52,6 +53,8 @@ struct shared_decode_ctx {
   AVFrame*           sw_frame;    /* download target for hardware surfaces  */
   int                hw_xfer_failures;  /* consecutive surface download errors */
   bool               hwaccel_disabled;  /* latched after repeated failures     */
+
+  struct live_source* live;       /* RTSP capture thread; NULL for files    */
 
   pthread_barrier_t  barrier_decoded; /* decode done -> TX threads may copy */
   pthread_barrier_t  barrier_copied;  /* TX done     -> decode may proceed  */
@@ -103,6 +106,8 @@ struct st20p_tx_ctx {
   AVFrame*           sw_frame;
   int                hw_xfer_failures;  /* consecutive surface download errors */
   bool               hwaccel_disabled;  /* latched after repeated failures     */
+
+  struct live_source* live;          /* RTSP capture thread; NULL for files */
 
 #ifdef ENABLE_MTL_TX
   /* ── MTL pipeline TX path ────────────────────────────────────────────────
