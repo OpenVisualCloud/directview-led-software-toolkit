@@ -31,6 +31,9 @@ x-mtl-runtime: &mtl-runtime
   cap_add:
     - SYS_NICE
     - IPC_LOCK
+  # Host vfio GID at runtime, so one image works on hosts with different vfio GIDs.
+  group_add:
+    - "${VFIO_GID:-1002}"
 
 x-x11-env: &x11-env
   DISPLAY: ${DVLED_DISPLAY:-:0}
@@ -98,6 +101,7 @@ services:
     # Host IPC lets x11grab use MIT-SHM with the host Xorg (screen_capture configs).
     ipc: host
     group_add:
+      - "${VFIO_GID:-1002}"
       - "${RENDER_GID:-992}"
     environment:
       <<: *x11-env
@@ -111,7 +115,7 @@ services:
       - ${TX_CONFIG_DIR:-../dvledtx/config}:/opt/dvled/dvledtx/config:ro
       # Same path inside, so absolute tx_url paths in configs resolve unchanged.
       - ${MEDIA_DIR:-/tmp}:${MEDIA_DIR:-/tmp}:ro
-    command: ["--config", "/opt/dvled/dvledtx/config/${TX_CONFIG:-tx_fullhd_single_session_noptp.json}"]
+    command: ["--config", "/opt/dvled/dvledtx/config/${TX_CONFIG:-tx_1session_12bit.json}"]
 
   dvledrx:
     <<: *mtl-runtime

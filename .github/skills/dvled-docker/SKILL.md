@@ -53,7 +53,7 @@ docker compose build dvledtx dvledrx              # after app code changes only
 ENABLE_MTL_TX=true docker compose build dvledtx   # direct-MTL TX path
 ```
 
-Build args: `USER_UID`/`USER_GID` (default 1000, must match the X session owner), `VFIO_GID` (host `getent group vfio`, default 1002).
+Build args: `USER_UID`/`USER_GID` (default 1000, must match the X session owner), `VFIO_GID` (host `getent group vfio`, default 1002). At run time compose also adds `VFIO_GID` from the environment, so set `VFIO_GID=$(getent group vfio | cut -d: -f3)` on a host whose vfio GID differs from the build host.
 
 ## Run
 
@@ -69,16 +69,30 @@ docker compose run --rm --entrypoint bash dvledtx # shell in an app image
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `TX_CONFIG` / `RX_CONFIG` | `tx_fullhd_single_session_noptp.json` / `rx_fullhd_1session.json` | Config file name |
+| `TX_CONFIG` / `RX_CONFIG` | `tx_1session_12bit.json` / `rx_fullhd_1session.json` | Config file name |
 | `TX_CONFIG_DIR` / `RX_CONFIG_DIR` | `../dvledtx/config` / `../dvledrx/config` | Host dir mounted read-only as the config dir |
 | `MEDIA_DIR` | `/tmp` | Mounted at the **same path**, so absolute `tx_url` paths work unchanged |
 | `DVLED_DISPLAY` | `:0` | X display |
 | `XAUTH_FILE` | `/run/user/1000/gdm/Xauthority` | X auth cookie of the desktop session |
 | `RENDER_GID` | `992` | Host `render` group, for VA-API (`hwaccel: true`) |
+| `VFIO_GID` | `1002` | Host `vfio` group, added to every MTL container so it can open `/dev/vfio/N` |
 
 Runtime settings every MTL container needs (already in the compose anchor): `/dev/vfio`, `memlock: -1`, `SYS_NICE`, `IPC_LOCK`, `/var/run/imtl` (MtlManager socket). X11 apps add `/tmp/.X11-unix`, `XAUTHORITY`, and `ipc: host` so MIT-SHM works (`shm=yes` in the dvledrx log; otherwise it falls back to slow `XPutImage`).
 
 Use console logging in container configs (omit `log_file`), so output goes to `docker logs`.
+
+### Hosts without a source tree (prebuilt images)
+
+Build on one host, copy the images, and start them with the deploy override, which drops the `build:` sections:
+
+```bash
+docker save dvled/dvledtx:ubuntu24.04 dvled/mtl-ffmpeg:ubuntu24.04 | gzip | ssh <host> 'gunzip | docker load'
+# on <host>, with docker/docker-compose.yml and docker/docker-compose.deploy.yml copied there:
+VFIO_GID=$(getent group vfio | cut -d: -f3) docker compose -f docker-compose.yml -f docker-compose.deploy.yml up -d mtl-manager
+VFIO_GID=$(getent group vfio | cut -d: -f3) TX_CONFIG_DIR=/path/cfg MEDIA_DIR=/path/media \
+  docker compose -f docker-compose.yml -f docker-compose.deploy.yml run -d --name dvledtx1 dvledtx \
+  --config /opt/dvled/dvledtx/config/<file>
+```
 
 ### FFmpeg only (no app)
 
@@ -122,7 +136,7 @@ Single-session dvledrx opens a normal window and the window manager may stack al
 |---------|-------|-----|
 | `permission denied ... /var/run/docker.sock` | Shell started before `usermod -aG docker` | Re-login, `newgrp docker`, or `sg docker -c "..."`; avoid `sudo docker compose` (changes `$HOME`, proxy, UID) |
 | Build fails at the `ldd` check (`libX.so => not found`) | MTL builder has extra `-dev` packages, so FFmpeg/DPDK auto-enabled optional features | Add the runtime package to the runtime stage (e.g. `libsndio7.0` (not 7.1), `libxv1`, `libxcb-shape0`, `ibverbs-providers`); find names with `docker run --rm mtl:ubuntu24-builder dpkg -S <lib>` |
-| `/dev/vfio/N: Permission denied` in container | `VFIO_GID` build arg differs from host `vfio` group | Rebuild with `VFIO_GID=$(getent group vfio \| cut -d: -f3)` |
+| `/dev/vfio/N: Permission denied` in container | Container not in the host `vfio` group (`VFIO_GID` unset on a host whose vfio GID is not 1002) | Start with `VFIO_GID=$(getent group vfio \| cut -d: -f3)`; no rebuild needed |
 | `/dev/vfio/N: Device or resource busy` | Another process or container owns that BDF | One container per BDF; use VFs |
 | TX `video_trs_burst_fail`, `tx_queue_fatal_error`, ffmpeg `Error muxing a packet` at start | E610 TX queue left hung by an unclean exit | Stop with SIGINT; reset before retry: `echo 1 > /sys/bus/pci/devices/<BDF>/reset` (root), or dvled-toolkit known issue #1 |
 | RX `pkts 0` for ~15 s after start, then 30 fps | Switch IGMP snooping waits for the membership report | Expected; judge after 20 s. Persistent zero: dvled-toolkit known issue #14 |
