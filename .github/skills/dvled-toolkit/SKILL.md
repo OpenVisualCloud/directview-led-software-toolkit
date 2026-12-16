@@ -61,7 +61,7 @@ Both apps are thin layers over the Media Transport Library (MTL). Most runtime b
    3. a different MTL commit or build flag, as advice to the user;
    4. only as a last resort, an MTL source change: present the diff and the reason, and **wait for explicit user approval** before editing.
    - Never edit, rebuild or install MTL (or DPDK) silently. Before finishing, confirm `git -C ../Media-Transport-Library status --short` shows only approved changes.
-   - No MTL change is approved. The pinned MTL already has the ixgbe timesync fix for E610 PTP (known issue #19); the local `mt_dev.c` patch there is only for older MTL, and only if the user explicitly asks.
+   - No MTL change is approved.
    - Prefer reporting MTL bugs upstream (OpenVisualCloud/Media-Transport-Library) over carrying local patches.
 
 ## Build
@@ -147,7 +147,7 @@ Rules to preserve:
 | RX flickers / tears | Two TX on the same `dip:udp_port` (check other hosts) |
 | `av_write_frame failed (ret=-5)`, `fps 0` | Symptom only; find the first `video_trs_burst_fail` / `unrecoverable_error` above it |
 
-**Before diagnosing any hardware run, read [known issues](./references/known-issues.md).** It covers the E610 TX hang and link reset, PTP on ixgbe, VF vs PF, reboot recovery, 12-bit plugin rebuilds, hidden CI link errors, dvledrx under sudo, RX flicker from duplicate `dip:udp_port`, stale frames, IGMP snooping, E610 pacing limits, and TX/RX format mismatch.
+**Before diagnosing any hardware run, read [known issues](./references/known-issues.md).** It covers the E610 TX hang and link reset, VF vs PF, reboot recovery, 12-bit plugin rebuilds, hidden CI link errors, dvledrx under sudo, RX flicker from duplicate `dip:udp_port`, stale frames, IGMP snooping, E610 pacing limits, and TX/RX format mismatch.
 
 Agent notes:
 - Setup steps (`nicctl.sh`, `sysctl`, `ip link`) need `sudo`; app runs need it only when the non-root prerequisites (Run on Hardware, step 1) are missing. When a password is required, hand the exact command to the user instead of retrying or piping a password.
