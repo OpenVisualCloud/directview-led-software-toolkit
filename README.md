@@ -4,7 +4,7 @@
 [![CI](https://github.com/OpenVisualCloud/directview-led-software-toolkit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/OpenVisualCloud/directview-led-software-toolkit/actions/workflows/ci.yml)
 <a href="https://scan.coverity.com/projects/openvisualcloud-directview-led-software-toolkit"><img alt="Coverity Scan Build Status" src="https://scan.coverity.com/projects/33108/badge.svg"/></a>
 [![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20|%2024.04-orange.svg)](https://releases.ubuntu.com/jammy/)
-[![MTL](https://img.shields.io/badge/MTL-v26.01+-green.svg)](https://github.com/OpenVisualCloud/Media-Transport-Library)
+[![MTL](https://img.shields.io/badge/MTL-v26.09+-green.svg)](https://github.com/OpenVisualCloud/Media-Transport-Library)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/OpenVisualCloud/directview-led-software-toolkit/badge)](https://securityscorecards.dev/viewer/?uri=github.com/OpenVisualCloud/directview-led-software-toolkit)
 
 ## Table of Contents
@@ -127,8 +127,8 @@ TX and RX host by following MTL's own guides at the pinned commit.
 
 | Dependency | Version | Source |
 |------------|---------|--------|
-| Media Transport Library | MTL 26.01+, commit [`7bee2423`](https://github.com/OpenVisualCloud/Media-Transport-Library/tree/7bee24231c864d12da6db2c2ffbfd3986717af5a) (`26.01.0.DEV`) | [MTL build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md) |
-| DPDK | 26.03 (`DPDK_VER`) with the MTL patches | [`versions.env`](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/versions.env) at the pinned commit |
+| Media Transport Library | MTL 26.09+, commit [`4382abd7`](https://github.com/OpenVisualCloud/Media-Transport-Library/tree/4382abd744105ad6d5a312b76e1f156c44828fce) (`26.09.0.DEV`) | [MTL build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md) |
+| DPDK | 26.07 (`DPDK_VER`) with the MTL patches | [`versions.env`](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/versions.env) at the pinned commit |
 
 These are the versions CI builds against. Supported OS: Ubuntu
 [22.04](https://releases.ubuntu.com/jammy/) and [24.04](https://releases.ubuntu.com/noble/) LTS.
@@ -138,20 +138,20 @@ Clone MTL at the pinned commit:
 ```bash
 git clone https://github.com/OpenVisualCloud/Media-Transport-Library.git
 cd Media-Transport-Library
-git checkout 7bee24231c864d12da6db2c2ffbfd3986717af5a
+git checkout 4382abd744105ad6d5a312b76e1f156c44828fce
 export mtl_source_code=${PWD}
 cd ..
 ```
 
 Then follow the MTL build guide at that commit:
 
-- [Install the build dependencies](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md#111-ubuntudebian)
-- [Build and install DPDK](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md#2-dpdk-build-and-install)
-- [Build and install MTL](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md#3-build-media-transport-library-and-app)
+- [Install the build dependencies](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md#2-install-the-build-packages)
+- [Build and install DPDK](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md#3-build-and-install-dpdk)
+- [Build and install MTL](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md#4-build-and-install-mtl-and-the-sample-applications)
 
-> **DPDK version:** use the `DPDK_VER` from `versions.env` (26.03) and the matching
-> `${mtl_source_code}/patches/dpdk/26.03/` patches. The example commands in the guide at this
-> commit still show 25.11.
+> **DPDK version:** use the `DPDK_VER` from `versions.env` (26.07) and the matching
+> `${mtl_source_code}/patches/dpdk/26.07/` patches. `./script/mtl_build_dpdk.sh` in the guide
+> reads both from `versions.env`.
 
 ## Dependencies for dvledtx (TX)
 
@@ -179,9 +179,9 @@ sudo apt-get install -y libva-dev vainfo intel-media-va-driver-non-free
 ### FFmpeg with the MTL Plugin
 
 Follow the
-[MTL FFmpeg plugin build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/ecosystem/ffmpeg_plugin/README.md#1-build)
+[MTL FFmpeg plugin build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/ecosystem/ffmpeg_plugin/README.md#1-build)
 at the pinned commit. It builds FFmpeg 7.0 (`FFMPEG_VERSION` in
-[`versions.env`](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/versions.env)).
+[`versions.env`](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/versions.env)).
 
 - **12-bit formats** (`yuv422p12le`, `yuv444p12le`, `gbrp12le`) need MTL **and** FFmpeg built from
   the same pinned commit. The plugin sources are compiled into FFmpeg's `libavdevice`, so
@@ -218,8 +218,8 @@ dvledrx also uses `libjson-c-dev`, which is already installed with the MTL prere
 
 ```bash
 # Common: MTL and DPDK
-pkg-config --modversion libdpdk          # expected: 26.03.x
-pkg-config --modversion mtl              # expected: 26.01.0.DEV
+pkg-config --modversion libdpdk          # expected: 26.07.x
+pkg-config --modversion mtl              # expected: 26.09.0.DEV
 ls /usr/local/include/mtl/mtl_api.h      # MTL headers present
 ldconfig -p | grep libmtl                # libmtl.so => /usr/local/lib/x86_64-linux-gnu/libmtl.so
 
@@ -314,8 +314,8 @@ id -nG $USER                  # verify
 
 Follow the MTL run guide for the pinned commit:
 
-- [DPDK PMD setup](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/run.md#3-dpdk-pmd-setup) — bind the NIC (or create and bind VFs) to `vfio-pci`.
-- [Hugepage setup](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/run.md#4-setup-hugepage).
+- [Bind the NIC ports to DPDK](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/run.md#4-bind-the-nic-ports-to-dpdk) — bind the NIC (or create and bind VFs) to `vfio-pci`.
+- [Hugepage setup](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/run.md#5-set-up-hugepages).
 
 Quick reference:
 
@@ -354,7 +354,7 @@ EAL: Cannot set up DMA remapping, error 12 (Cannot allocate memory)
 ```
 
 Raise the limit as described in the
-[MTL run guide: notes for non-root run](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/run.md#821-rlimit_memlock),
+[MTL run guide: give your user access to VFIO](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/run.md#3-give-your-user-access-to-vfio),
 for example by adding these lines to `/etc/security/limits.conf` and rebooting:
 
 ```text
@@ -491,7 +491,7 @@ and [dvledrx/README.md](dvledrx/README.md#troubleshooting). Common issues:
 
 4. **`pip install` fails with `externally-managed-environment`** (Ubuntu 24.04, PEP 668)
    - See the note in the
-     [MTL build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md#111-ubuntudebian),
+     [MTL build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md#2-install-the-build-packages),
      or install with `pip install --break-system-packages <package>`.
 
 5. **FFmpeg `./configure` fails with `nasm/yasm not found or too old`**

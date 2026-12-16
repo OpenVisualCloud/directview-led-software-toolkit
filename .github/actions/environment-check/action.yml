@@ -10,7 +10,7 @@ inputs:
   mtl-commit:
     description: 'MTL commit ID to build; the DPDK version comes from its versions.env'
     required: false
-    default: '7bee24231c864d12da6db2c2ffbfd3986717af5a'
+    default: '4382abd744105ad6d5a312b76e1f156c44828fce'
   ffmpeg-version:
     description: 'FFmpeg release branch to build'
     required: false
