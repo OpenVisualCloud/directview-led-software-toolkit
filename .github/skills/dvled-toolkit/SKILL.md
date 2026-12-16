@@ -53,7 +53,7 @@ Both apps are thin layers over the Media Transport Library (MTL). Most runtime b
 | PTP client | `lib/src/mt_ptp.c` |
 | Multicast join / IGMP | `lib/src/mt_mcast.c` |
 | NIC binding, VFs | `script/nicctl.sh` |
-| Build / run setup | `doc/build.md`, `doc/run.md` |
+| Build / run setup | `doc/getting_started/build.md`, `doc/getting_started/run.md` |
 
 4. **Do not change MTL files.** Fix or work around the issue in this order, and stop at the first that works:
    1. config or environment (hugepages, binding, link reset, switch settings);
@@ -61,12 +61,12 @@ Both apps are thin layers over the Media Transport Library (MTL). Most runtime b
    3. a different MTL commit or build flag, as advice to the user;
    4. only as a last resort, an MTL source change: present the diff and the reason, and **wait for explicit user approval** before editing.
    - Never edit, rebuild or install MTL (or DPDK) silently. Before finishing, confirm `git -C ../Media-Transport-Library status --short` shows only approved changes.
-   - No MTL change is approved. The `mt_dev.c` ixgbe timesync patch for E610 PTP (known issue #19) is a proposal still under discussion; apply it only if the user explicitly asks.
+   - No MTL change is approved. The pinned MTL already has the ixgbe timesync fix for E610 PTP (known issue #19); the local `mt_dev.c` patch there is only for older MTL, and only if the user explicitly asks.
    - Prefer reporting MTL bugs upstream (OpenVisualCloud/Media-Transport-Library) over carrying local patches.
 
 ## Build
 
-Requires FFmpeg libs, MTL at commit [`7bee242`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/7bee24231c864d12da6db2c2ffbfd3986717af5a) (`pkg-config --modversion mtl` → 26.01.0.DEV) and DPDK 26.03 with MTL patches installed system-wide; dvledrx also needs X11, Xext, Xrandr, json-c, zlib.
+Requires FFmpeg libs, MTL at commit [`4382abd`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/4382abd744105ad6d5a312b76e1f156c44828fce) (`pkg-config --modversion mtl` → 26.09.0.DEV) and DPDK 26.07 with MTL patches installed system-wide; dvledrx also needs X11, Xext, Xrandr, json-c, zlib.
 
 ```bash
 bash scripts/build.sh                       # default: FFmpeg mtl_st20p TX path

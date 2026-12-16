@@ -82,7 +82,7 @@ sudo sh -c 'sysctl -w vm.nr_hugepages=4096 && <MTL>/script/nicctl.sh bind_pmd <B
 
 **Cause:** The FFmpeg `mtl_st20p` plugin was compiled from an older MTL that only knows 10-bit formats. Rebuilding MTL alone does not update it.
 
-**Fix:** Rebuild FFmpeg with the plugin sources from the pinned MTL `7bee242` commit (see README "Software Requirements").
+**Fix:** Rebuild FFmpeg with the plugin sources from the pinned MTL `4382abd7` commit (see README "Common Installation: MTL and DPDK").
 
 ## 7. Unit tests fail in CI with no diagnostic
 
@@ -199,11 +199,15 @@ MTL: video_trs_ptp_tasklet ... invalid tsc cur <same value repeated>
 **Causes found (layered):**
 1. MTL enables timesync **before** `rte_eth_dev_start()`. Starting an ixgbe port resets the MAC and wipes the timesync registers (`err -22`).
 2. By default DPDK is built without `RTE_LIBRTE_IEEE1588`, so ixgbe never sets the TX-timestamp bit (`t3 tx timestamp timeout`).
-3. Later MTL (v26.09, `9762c314`) also leaves the E610 PHC frozen at its start value. The pinned `7bee242` is not affected, so stay on it.
+3. MTL `9762c314` (`maint-26.09` branch) also leaves the E610 PHC frozen at its start value. The pinned `4382abd7` (`main`) does not contain it, but is not yet verified on E610.
+
+**Fixed upstream at the pinned MTL [`4382abd7`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/4382abd744105ad6d5a312b76e1f156c44828fce) + DPDK 26.07:**
+- Cause 1: MTL [`e6611d73`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/e6611d73) enables ixgbe timesync after `rte_eth_dev_start()`.
+- Cause 2: MTL DPDK patch `0016-net-ixgbe-set-IEEE1588-Tx-timestamp-bit-at-runtime` latches the TX timestamp without `RTE_LIBRTE_IEEE1588`. Do not build DPDK with that flag: it turns off the ixgbe and i40e vector RX path.
 
 **Workaround (no MTL change):** use `"ptp": { "enable": false }` (TSC pacing). Only `enable` is required; `pi` and `unicast` default to `false`.
 
-**Proposed fix (verified locally, pending review):** on MTL `7bee242` + DPDK 26.03:
+**Local fix for older MTL only (verified locally on MTL `7bee242` + DPDK 26.03):**
 
 1. Patch `lib/src/dev/mt_dev.c` (`mt_dev_create()`, around line 1958):
    ```diff
