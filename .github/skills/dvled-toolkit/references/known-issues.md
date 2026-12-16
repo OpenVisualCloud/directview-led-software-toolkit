@@ -82,7 +82,7 @@ sudo sh -c 'sysctl -w vm.nr_hugepages=4096 && <MTL>/script/nicctl.sh bind_pmd <B
 
 **Cause:** The FFmpeg `mtl_st20p` plugin was compiled from an older MTL that only knows 10-bit formats. Rebuilding MTL alone does not update it.
 
-**Fix:** Rebuild FFmpeg with the plugin sources from the pinned MTL `7bee242` commit (see README "Software Requirements").
+**Fix:** Rebuild FFmpeg with the plugin sources from the pinned MTL `4382abd7` commit (see README "Common Installation: MTL and DPDK").
 
 ## 7. Unit tests fail in CI with no diagnostic
 
@@ -181,50 +181,3 @@ Also check the decoder side: the log line `scaler ... (sws_threads=N)` should sh
 - Nothing at all: `udp_port`, `dip`, or `payload_type` mismatch.
 
 **Fix:** Derive the RX config from the TX config: each RX session's `crop.w`/`h` = that TX session's `crop.w`/`h`, with the same `fmt`, `fps`, `dip`, `udp_port` and `payload_type`. RX top-level `video.width`/`height` is the layout canvas, not a stream size: keep it large enough to contain every RX session's `crop` (`x + w`, `y + h`), or omit it to default to the bounding box of all crops.
-
----
-
-## 19. (Pending) PTP on E610 PF: never locks, then TX freezes
-
-> **Status: proposal, not approved.** The MTL change below is still under discussion and not merged. Do not apply it unless the user explicitly asks; use the workaround.
-
-**Signature**
-```
-MTL: Error: ptp_timesync_read_rx_time(0), err -22
-MTL: ... t3 tx timestamp timeout
-MTL: video_trs_ptp_tasklet ... invalid tsc cur <same value repeated>
-[ERROR] av_write_frame failed (ret=-5), fps 0
-```
-
-**Causes found (layered):**
-1. MTL enables timesync **before** `rte_eth_dev_start()`. Starting an ixgbe port resets the MAC and wipes the timesync registers (`err -22`).
-2. By default DPDK is built without `RTE_LIBRTE_IEEE1588`, so ixgbe never sets the TX-timestamp bit (`t3 tx timestamp timeout`).
-3. Later MTL (v26.09, `9762c314`) also leaves the E610 PHC frozen at its start value. The pinned `7bee242` is not affected, so stay on it.
-
-**Workaround (no MTL change):** use `"ptp": { "enable": false }` (TSC pacing). Only `enable` is required; `pi` and `unicast` default to `false`.
-
-**Proposed fix (verified locally, pending review):** on MTL `7bee242` + DPDK 26.03:
-
-1. Patch `lib/src/dev/mt_dev.c` (`mt_dev_create()`, around line 1958):
-   ```diff
-        /* IGC timesync is deferred until RX queues are configured. */
-   +    /* ixgbe dev_start resets the MAC, clearing TIMINCA/TSYNC*CTL; enable after start. */
-        if ((mt_user_ptp_service(impl) || mt_user_hw_timestamp(impl)) &&
-   -        (port_type == MT_PORT_PF) && !dev_igc_timesync_required(inf)) {
-   +        (port_type == MT_PORT_PF) && !dev_igc_timesync_required(inf) &&
-   +        (inf->drv_info.drv_type != MT_DRV_IXGBE)) {
-          ret = dev_start_timesync(inf);
-   ```
-   The existing "start time sync after `rte_eth_dev_start`" block then enables it for ixgbe.
-2. Build DPDK (with MTL's DPDK patches, per `<MTL>/doc/build.md`) with the IEEE1588 flag, and install it:
-   ```bash
-   meson setup build -Dc_args=-DRTE_LIBRTE_IEEE1588 && ninja -C build && sudo ninja -C build install && sudo ldconfig
-   ```
-3. Build and install MTL, rebuild FFmpeg with the `mtl_st20p` plugin from the same MTL commit (see #6), then rebuild the toolkit:
-   ```bash
-   cd <MTL> && ./build.sh && sudo ldconfig     # build.sh installs via sudo ninja install
-   cd <toolkit> && bash scripts/build.sh
-   pkg-config --modversion mtl libdpdk     # confirm the installed libs are the ones just built
-   ```
-- The FFmpeg plugin at `7bee242` already has the options dvledtx needs (`ptp_enable`, `pacing_way`); no dvledtx change is required.
-- Build as a normal user and use `sudo` only for `install`, to avoid root-owned build dirs (#10).
