@@ -60,9 +60,9 @@ sudo sh -c 'sysctl -w vm.nr_hugepages=4096 && <MTL>/script/nicctl.sh bind_pmd <B
 
 ## 3. Exit 255: `/dev/vfio/N: Permission denied`, `mtl_init` failed
 
-**Cause:** dvledtx ran without root (for example, sudo credentials had expired and the prompt was cancelled). The log file may also be unwritable because an earlier root run owns `dvledtx.log`.
+**Cause:** The user running dvledtx cannot open the VFIO group: not in group `vfio` (or the shell predates `usermod -aG vfio`), `/dev/vfio/N` not owned by group `vfio`, or locked memory too low. Also seen when a non-root run follows an earlier root run that left `dvledtx.log` owned by root.
 
-**Fix:** Run with `sudo` in an interactive terminal. An agent cannot type the sudo password, so give the user the exact command to run instead of retrying.
+**Fix:** Set up non-root access (README "VFIO Group Setup" and "Locked-Memory Limit (Non-Root Run)"), log in again, check `id -nG`, `ls -l /dev/vfio` and `ulimit -l`, and remove or `chown` a root-owned log file. Running with `sudo` also works; an agent cannot type the sudo password, so give the user the exact command instead of retrying.
 
 ## 4. PTP on a VF receives nothing
 
@@ -100,7 +100,7 @@ Then add the missing source to every affected target in `dvledtx/tests/meson.bui
 
 **Cause:** dvledrx creates `log_file` with mode `0640` (owner root when run with sudo). Scripts that read it as a normal user (for example over SSH) see nothing.
 
-**Fix:** For automation, omit `log_file` so dvledrx logs to the console, and capture stdout.
+**Fix:** For automation, omit `log_file`: dvledrx then logs to **stderr** (not stdout), so capture it with `2>&1` (for example `dvledrx --config rx.json > rx.log 2>&1`). Running as a normal user (no sudo) also keeps the log file readable.
 
 ## 9. dvledrx under sudo shows no window
 
@@ -177,10 +177,10 @@ Also check the decoder side: the log line `scaler ... (sws_threads=N)` should sh
 
 **Cause:** TX and RX disagree on the stream format.
 - Wrong colours or stripes: `fmt` differs (for example TX `gbrp12le`, RX `gbrp10le`).
-- `pkts` > 0 but `frames 0` or many `incomplete frames`: RX `video.width`/`height` does not match the TX session's **crop** `w`/`h` (each TX session is a separate stream of its crop size).
+- `pkts` > 0 but `frames 0` or many `incomplete frames`: the RX session's `crop.w`/`h` (the size of the stream it receives) does not match the TX session's **crop** `w`/`h` (each TX session is a separate stream of its crop size).
 - Nothing at all: `udp_port`, `dip`, or `payload_type` mismatch.
 
-**Fix:** Derive the RX config from the TX config: each RX session's `video.width`/`height` = that TX session's `crop.w`/`h`, with the same `fmt`, `fps`, `dip`, `udp_port` and `payload_type`.
+**Fix:** Derive the RX config from the TX config: each RX session's `crop.w`/`h` = that TX session's `crop.w`/`h`, with the same `fmt`, `fps`, `dip`, `udp_port` and `payload_type`. RX top-level `video.width`/`height` is the layout canvas, not a stream size: keep it large enough to contain every RX session's `crop` (`x + w`, `y + h`), or omit it to default to the bounding box of all crops.
 
 ---
 

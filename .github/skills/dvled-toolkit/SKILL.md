@@ -85,11 +85,11 @@ bash scripts/test.sh --no-coverage
 meson test -C build-tests <name> --print-errorlogs   # single test after a test.sh run
 ```
 
-- Framework: **cmocka**; definitions in [dvledtx/tests/meson.build](../../../dvledtx/tests/meson.build) and [dvledrx/tests/meson.build](../../../dvledrx/tests/meson.build).
+- Frameworks: dvledtx uses **cmocka**; dvledrx does **not** link cmocka and uses its own `CHECK*` / `RUN_TEST` macros from [dvledrx/tests/test_common.h](../../../dvledrx/tests/test_common.h). Definitions in [dvledtx/tests/meson.build](../../../dvledtx/tests/meson.build) and [dvledrx/tests/meson.build](../../../dvledrx/tests/meson.build).
 - No NIC/hugepages needed: TX tests mock MTL/FFmpeg via `-Wl,--wrap=` and `*_mock.c` / `*_stub.c`; RX tests link [dvledrx/tests/fake_mtl.c](../../../dvledrx/tests/fake_mtl.c).
 - `test_main` `#include`s `main.c` directly to test CLI parsing.
 - X11 tests self-skip without a display. Screen-capture success tests need `DVLED_TEST_DISPLAY="<display>+x,y"` (auto-detected by `test.sh` via `xdpyinfo` on `$DISPLAY`, `:99`, `:0`).
-- Coverage excludes `main.c`. Add/extend a cmocka test for every behaviour change.
+- Coverage excludes `main.c`. Add/extend a test for every behaviour change, in the framework of the app you change (cmocka for TX, `CHECK`/`RUN_TEST` for RX).
 
 ## Fuzz
 
@@ -100,15 +100,17 @@ Config parsers are the main attack surface. Harnesses exist per app:
 
 ## Run on Hardware
 
-1. VFIO + IOMMU enabled (`intel_iommu=on iommu=pt`), user in `vfio` group — see README "IOMMU / VFIO Kernel Parameters" and "VFIO Group Setup".
+1. VFIO + IOMMU enabled (`intel_iommu=on iommu=pt`), user in `vfio` group, `/dev/vfio/*` owned by group `vfio`, and locked memory unlimited (`ulimit -l` → `unlimited`) — see README "IOMMU / VFIO Kernel Parameters", "VFIO Group Setup" and "Locked-Memory Limit (Non-Root Run)". With these, the apps run as a normal user.
 2. Hugepages: `sudo sysctl -w vm.nr_hugepages=2048` (4096 for multi-session/4K); verify `grep HugePages_ /proc/meminfo`.
 3. Bind NIC to PMD using MTL's script: `sudo <MTL>/script/nicctl.sh bind_pmd <BDF>`; check `readlink /sys/bus/pci/devices/<BDF>/driver` → `vfio-pci`. On E610/ixgbe, do `bind_kernel`, `sleep 3`, then `bind_pmd` before **every** run, or the second run hangs (known issue #1). Hugepages and binding are lost on reboot.
-4. Run (root required for DPDK):
+4. Run as the normal user (preferred: logs stay user-owned and dvledrx reaches the X session without extra setup):
    ```bash
-   sudo ./build/dvledtx/dvledtx --config dvledtx/config/tx_fullhd_single_session.json [-t 60]
-   sudo ./build/dvledrx/dvledrx --config dvledrx/config/rx_fullhd_1session.json [-t 60]
+   ./build/dvledtx/dvledtx --config dvledtx/config/tx_fullhd_single_session.json [-t 60]
+   ./build/dvledrx/dvledrx --config dvledrx/config/rx_fullhd_1session.json [-t 60]
    ```
-5. Force stop: `sudo pkill -9 -f dvledtx`.
+   Use `sudo` only when step 1 is not in place (`Permission denied` on `/dev/vfio`, or `EAL: Cannot set up DMA remapping, error 12`); dvledrx under sudo then needs `DISPLAY`/`XAUTHORITY` (known issue #9).
+   dvledrx on a **VF** sets the parent PF to promisc and the VF to trust on / spoofchk off with `ip link`, which needs root (CAP_NET_ADMIN). As a normal user it only logs `VF setup: ... failed (need root/CAP_NET_ADMIN?)`; apply those settings on the host first (`sudo ip link set <pf> promisc on`, `sudo ip link set <pf> vf <n> trust on spoofchk off`).
+5. Force stop: `pkill -9 -f dvledtx` (add `sudo` if it was started with sudo).
 
 CLI (both apps): `-C/--config <file>` (required), `-t/--test-time <secs>` (1..86400), `-v/--version`, `--help`.
 
@@ -137,7 +139,7 @@ Rules to preserve:
 |---------|-------|
 | MTL init failed | BDF matches `lspci`; NIC on `vfio-pci`; `ldconfig -p \| grep mtl`; `dmesg \| grep -i iommu` |
 | Hugepage / mempool errors | `HugePages_Free` > 0; raise `vm.nr_hugepages` |
-| Permission denied on `/dev/vfio` | `vfio` group membership, run with `sudo` |
+| Permission denied on `/dev/vfio` | `id -nG` lists `vfio` (re-login after `usermod`); `ls -l /dev/vfio` shows group `vfio` rw; `ulimit -l` is `unlimited`. `sudo` only as a fallback |
 | Non-zero exit at start (e.g. 255) | Read `log_file` (e.g. `dvledtx.log`): config validation, MTL/EAL init, or input open failure |
 | Screen capture fails | Must be Xorg; on headless use Xvfb (`DISPLAY=:99`), see README |
 | Hardware decode falls back to CPU | FFmpeg built with VA-API, `vainfo` works, `/dev/dri` access |
@@ -148,7 +150,7 @@ Rules to preserve:
 **Before diagnosing any hardware run, read [known issues](./references/known-issues.md).** It covers the E610 TX hang and link reset, PTP on ixgbe, VF vs PF, reboot recovery, 12-bit plugin rebuilds, hidden CI link errors, dvledrx under sudo, RX flicker from duplicate `dip:udp_port`, stale frames, IGMP snooping, E610 pacing limits, and TX/RX format mismatch.
 
 Agent notes:
-- Runs need `sudo` with a password. Hand the exact command to the user instead of retrying or piping a password.
+- Setup steps (`nicctl.sh`, `sysctl`, `ip link`) need `sudo`; app runs need it only when the non-root prerequisites (Run on Hardware, step 1) are missing. When a password is required, hand the exact command to the user instead of retrying or piping a password.
 - Do not modify or rebuild MTL/DPDK unless the user asks (see **MTL: Always Use as Context, Do Not Modify**). Confirm which install is active first (`pkg-config --modversion mtl libdpdk`).
 
 ## Coding Conventions
