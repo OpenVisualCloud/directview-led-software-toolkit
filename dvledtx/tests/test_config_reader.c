@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "util/config_reader.h"
+#include "util/url.h"
 #include "app_context.h"
 
 /* --------------------------------------------------------------------------
@@ -2078,6 +2079,265 @@ static void test_load_and_apply_config_maps_screen_capture_fields(void **state)
 }
 
 /* ==========================================================================
+ * RTSP input (input_mode "rtsp")
+ * ========================================================================== */
+
+/* Body shared by the RTSP cases — only the "video" fragment differs. */
+static char *write_rtsp_config(const char *video_fragment)
+{
+    char json[1024];
+    snprintf(json, sizeof(json),
+        "{"
+        "  \"interfaces\": [{\"name\":\"0000:06:00.0\",\"sip\":\"192.168.50.29\",\"dip\":\"239.168.85.20\"}],"
+        "  \"video\": {\"width\":1920,\"height\":1080,%s},"
+        "  \"tx_video\": {\"fps\":30,\"fmt\":\"yuv422p10le\"},"
+        "  \"tx_sessions\": [{\"udp_port\":20000,\"payload_type\":96,"
+        "    \"crop\":{\"x\":0,\"y\":0,\"w\":1920,\"h\":1080}}]"
+        "}", video_fragment);
+    return write_tmpfile(json);
+}
+
+static void fill_valid_rtsp_config(struct dvledtx_config *cfg)
+{
+    fill_valid_config(cfg);
+    strncpy(cfg->input_mode, "rtsp", sizeof(cfg->input_mode) - 1);
+    strncpy(cfg->tx_url, "rtsp://192.168.1.10:8554/cam1", sizeof(cfg->tx_url) - 1);
+    strncpy(cfg->rtsp_transport, "tcp", sizeof(cfg->rtsp_transport) - 1);
+    cfg->rtsp_timeout_ms   = RTSP_DEFAULT_TIMEOUT_MS;
+    cfg->rtsp_reconnect_ms = RTSP_DEFAULT_RECONNECT_MS;
+}
+
+static void test_parse_rtsp_defaults(void **state)
+{
+    (void)state;
+    char *path = write_rtsp_config(
+        "\"input_mode\":\"rtsp\",\"tx_url\":\"rtsp://10.0.0.5/live\"");
+    assert_non_null(path);
+
+    struct dvledtx_config cfg;
+    int ret = parse_tx_config(path, &cfg);
+    unlink(path); free(path);
+    assert_int_equal(ret, 0);
+    assert_string_equal(cfg.input_mode, "rtsp");
+    assert_string_equal(cfg.tx_url, "rtsp://10.0.0.5/live");
+    assert_string_equal(cfg.rtsp_transport, "tcp");
+    assert_int_equal(cfg.rtsp_timeout_ms, RTSP_DEFAULT_TIMEOUT_MS);
+    assert_int_equal(cfg.rtsp_reconnect_ms, RTSP_DEFAULT_RECONNECT_MS);
+    dvledtx_config_free(&cfg);
+}
+
+static void test_parse_rtsp_explicit_options(void **state)
+{
+    (void)state;
+    char *path = write_rtsp_config(
+        "\"input_mode\":\"rtsp\",\"tx_url\":\"rtsp://10.0.0.5/live\","
+        "\"rtsp_transport\":\"udp\",\"rtsp_timeout_ms\":2000,\"rtsp_reconnect_ms\":500");
+    assert_non_null(path);
+
+    struct dvledtx_config cfg;
+    int ret = parse_tx_config(path, &cfg);
+    unlink(path); free(path);
+    assert_int_equal(ret, 0);
+    assert_string_equal(cfg.rtsp_transport, "udp");
+    assert_int_equal(cfg.rtsp_timeout_ms, 2000);
+    assert_int_equal(cfg.rtsp_reconnect_ms, 500);
+    assert_int_equal(validate_tx_config(&cfg), 0);
+    dvledtx_config_free(&cfg);
+}
+
+static void test_parse_tx_url_too_long_fails(void **state)
+{
+    (void)state;
+    char url[300];
+    memset(url, 'a', sizeof(url) - 1);
+    url[sizeof(url) - 1] = '\0';
+    memcpy(url, "rtsp://", 7);
+    char fragment[400];
+    snprintf(fragment, sizeof(fragment),
+             "\"input_mode\":\"rtsp\",\"tx_url\":\"%s\"", url);
+    char *path = write_rtsp_config(fragment);
+    assert_non_null(path);
+
+    struct dvledtx_config cfg;
+    int ret = parse_tx_config(path, &cfg);
+    unlink(path); free(path);
+    dvledtx_config_free(&cfg);
+    assert_int_equal(ret, -1);
+}
+
+static void test_validate_rtsp_valid_passes(void **state)
+{
+    (void)state;
+    struct dvledtx_config cfg;
+    fill_valid_rtsp_config(&cfg);
+    int ret = validate_tx_config(&cfg);
+    dvledtx_config_free(&cfg);
+    assert_int_equal(ret, 0);
+}
+
+static void test_validate_rtsp_with_credentials_passes(void **state)
+{
+    (void)state;
+    struct dvledtx_config cfg;
+    fill_valid_rtsp_config(&cfg);
+    strncpy(cfg.tx_url, "rtsp://admin:secret@192.168.1.10/cam1", sizeof(cfg.tx_url) - 1);
+    int ret = validate_tx_config(&cfg);
+    dvledtx_config_free(&cfg);
+    assert_int_equal(ret, 0);
+}
+
+static void expect_rtsp_url_rejected(const char *url)
+{
+    struct dvledtx_config cfg;
+    fill_valid_rtsp_config(&cfg);
+    memset(cfg.tx_url, 0, sizeof(cfg.tx_url));
+    strncpy(cfg.tx_url, url, sizeof(cfg.tx_url) - 1);
+    int ret = validate_tx_config(&cfg);
+    dvledtx_config_free(&cfg);
+    assert_int_equal(ret, -1);
+}
+
+static void test_validate_rtsp_rejects_bad_urls(void **state)
+{
+    (void)state;
+    expect_rtsp_url_rejected("");
+    expect_rtsp_url_rejected("/tmp/f.mp4");
+    expect_rtsp_url_rejected("http://10.0.0.5/live");
+    expect_rtsp_url_rejected("file:///etc/passwd");
+    expect_rtsp_url_rejected("rtsp://");
+    expect_rtsp_url_rejected("rtsp:///live");
+    expect_rtsp_url_rejected("rtsp://@10.0.0.5/live");
+    expect_rtsp_url_rejected("rtsp://10.0.0.5/li ve");
+    expect_rtsp_url_rejected("rtsp://10.0.0.5/live\n");
+}
+
+static void test_validate_rtsp_scheme_is_case_insensitive(void **state)
+{
+    (void)state;
+    struct dvledtx_config cfg;
+    fill_valid_rtsp_config(&cfg);
+    strncpy(cfg.tx_url, "RTSP://10.0.0.5/live", sizeof(cfg.tx_url) - 1);
+    int ret = validate_tx_config(&cfg);
+    dvledtx_config_free(&cfg);
+    assert_int_equal(ret, 0);
+}
+
+static void test_validate_rtsp_bad_transport_fails(void **state)
+{
+    (void)state;
+    struct dvledtx_config cfg;
+    fill_valid_rtsp_config(&cfg);
+    strncpy(cfg.rtsp_transport, "http", sizeof(cfg.rtsp_transport) - 1);
+    int ret = validate_tx_config(&cfg);
+    dvledtx_config_free(&cfg);
+    assert_int_equal(ret, -1);
+}
+
+static void test_validate_rtsp_timeout_bounds(void **state)
+{
+    (void)state;
+    const int cases[][2] = {
+        { RTSP_MIN_TIMEOUT_MS - 1, -1 }, { RTSP_MIN_TIMEOUT_MS, 0 },
+        { RTSP_MAX_TIMEOUT_MS, 0 },      { RTSP_MAX_TIMEOUT_MS + 1, -1 },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct dvledtx_config cfg;
+        fill_valid_rtsp_config(&cfg);
+        cfg.rtsp_timeout_ms = cases[i][0];
+        int ret = validate_tx_config(&cfg);
+        dvledtx_config_free(&cfg);
+        assert_int_equal(ret, cases[i][1]);
+    }
+}
+
+static void test_validate_rtsp_reconnect_bounds(void **state)
+{
+    (void)state;
+    const int cases[][2] = {
+        { RTSP_MIN_RECONNECT_MS - 1, -1 }, { RTSP_MIN_RECONNECT_MS, 0 },
+        { RTSP_MAX_RECONNECT_MS, 0 },      { RTSP_MAX_RECONNECT_MS + 1, -1 },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct dvledtx_config cfg;
+        fill_valid_rtsp_config(&cfg);
+        cfg.rtsp_reconnect_ms = cases[i][0];
+        int ret = validate_tx_config(&cfg);
+        dvledtx_config_free(&cfg);
+        assert_int_equal(ret, cases[i][1]);
+    }
+}
+
+static void test_validate_file_mode_with_rtsp_url_fails(void **state)
+{
+    (void)state;
+    struct dvledtx_config cfg;
+    fill_valid_config(&cfg);
+    strncpy(cfg.tx_url, "rtsp://10.0.0.5/live", sizeof(cfg.tx_url) - 1);
+    int ret = validate_tx_config(&cfg);
+    dvledtx_config_free(&cfg);
+    assert_int_equal(ret, -1);
+}
+
+static void test_load_and_apply_config_maps_rtsp_fields(void **state)
+{
+    (void)state;
+    char *path = write_rtsp_config(
+        "\"input_mode\":\"rtsp\",\"tx_url\":\"rtsp://10.0.0.5/live\","
+        "\"rtsp_transport\":\"udp\",\"rtsp_timeout_ms\":3000,\"rtsp_reconnect_ms\":250");
+    assert_non_null(path);
+
+    struct dvledtx_context app;
+    memset(&app, 0, sizeof(app));
+    int ret = load_and_apply_config(&app, path);
+    unlink(path); free(path);
+    dvledtx_context_free(&app);
+    assert_int_equal(ret, 0);
+    assert_true(app.use_rtsp);
+    assert_false(app.use_screen_capture);
+    assert_false(app.rtsp_tcp);
+    assert_int_equal(app.rtsp_timeout_ms, 3000);
+    assert_int_equal(app.rtsp_reconnect_ms, 250);
+    assert_string_equal(app.tx_url, "rtsp://10.0.0.5/live");
+}
+
+/* ==========================================================================
+ * util/url.h
+ * ========================================================================== */
+
+static void test_url_redact_strips_credentials(void **state)
+{
+    (void)state;
+    char out[128];
+    url_redact("rtsp://admin:p@ss@10.0.0.5:554/live?x=1", out, sizeof(out));
+    assert_string_equal(out, "rtsp://***@10.0.0.5:554/live?x=1");
+    url_redact("rtsp://user@10.0.0.5/live", out, sizeof(out));
+    assert_string_equal(out, "rtsp://***@10.0.0.5/live");
+}
+
+static void test_url_redact_leaves_plain_urls_and_paths(void **state)
+{
+    (void)state;
+    char out[128];
+    url_redact("rtsp://10.0.0.5/live@cam", out, sizeof(out));
+    assert_string_equal(out, "rtsp://10.0.0.5/live@cam");
+    url_redact("/videos/clip@1080p.mp4", out, sizeof(out));
+    assert_string_equal(out, "/videos/clip@1080p.mp4");
+    url_redact(NULL, out, sizeof(out));
+    assert_string_equal(out, "");
+}
+
+static void test_url_is_rtsp(void **state)
+{
+    (void)state;
+    assert_true(url_is_rtsp("rtsp://h/p"));
+    assert_true(url_is_rtsp("Rtsp://h/p"));
+    assert_false(url_is_rtsp("rtsps://h/p"));
+    assert_false(url_is_rtsp("rtmp://h/p"));
+    assert_false(url_is_rtsp("clip.mp4"));
+    assert_false(url_is_rtsp(NULL));
+}
+
+/* ==========================================================================
  * main
  * ========================================================================== */
 
@@ -2228,6 +2488,25 @@ int main(void)
         cmocka_unit_test(test_load_and_apply_config_unknown_fmt_fails),
         cmocka_unit_test(test_load_and_apply_config_copies_log_file),
         cmocka_unit_test(test_load_and_apply_config_maps_screen_capture_fields),
+
+        /* --- RTSP input --- */
+        cmocka_unit_test(test_parse_rtsp_defaults),
+        cmocka_unit_test(test_parse_rtsp_explicit_options),
+        cmocka_unit_test(test_parse_tx_url_too_long_fails),
+        cmocka_unit_test(test_validate_rtsp_valid_passes),
+        cmocka_unit_test(test_validate_rtsp_with_credentials_passes),
+        cmocka_unit_test(test_validate_rtsp_rejects_bad_urls),
+        cmocka_unit_test(test_validate_rtsp_scheme_is_case_insensitive),
+        cmocka_unit_test(test_validate_rtsp_bad_transport_fails),
+        cmocka_unit_test(test_validate_rtsp_timeout_bounds),
+        cmocka_unit_test(test_validate_rtsp_reconnect_bounds),
+        cmocka_unit_test(test_validate_file_mode_with_rtsp_url_fails),
+        cmocka_unit_test(test_load_and_apply_config_maps_rtsp_fields),
+
+        /* --- util/url.h --- */
+        cmocka_unit_test(test_url_redact_strips_credentials),
+        cmocka_unit_test(test_url_redact_leaves_plain_urls_and_paths),
+        cmocka_unit_test(test_url_is_rtsp),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

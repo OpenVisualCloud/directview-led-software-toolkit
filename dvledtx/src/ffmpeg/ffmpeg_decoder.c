@@ -7,6 +7,8 @@
 #include "core/session_manager.h"
 #include "app_context.h"
 #include "util/logger.h"
+#include "util/url.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -22,6 +24,7 @@
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/time.h>
 #include <libswscale/swscale.h>
 #include <libavdevice/avdevice.h>
 
@@ -308,6 +311,12 @@ void* shared_decode_thread(void* arg) {
   while (dec->exit == false && session_manager_should_exit() == false) {
     bool got_frame = false;
 
+    /* Live input: send the newest frame, or repeat the last one if none arrived. */
+    if (dec->live != NULL) {
+      live_source_take(dec->live, &dec->yuv_frame);
+      got_frame = true;
+    }
+
     /* D-2: Decode watchdog — limit iterations to prevent infinite loop
      * when a crafted container causes EAGAIN indefinitely. */
     int decode_attempts = 0;
@@ -458,11 +467,28 @@ void* shared_decode_thread(void* arg) {
  * open_ffmpeg_decoder() extracts this common logic.  The caller passes in
  * pointers to the target struct's fields.
  * ========================================================================= */
+
+/* Network input: forced demuxer plus its open options. NULL for files and x11grab. */
+struct live_open_params {
+  const char*    format;
+  AVDictionary** options;
+  char           open_error[256];  /* set instead of logging when the open fails */
+};
+
+static void set_decoder_threading(AVCodecContext* codec_ctx, bool low_delay) {
+  codec_ctx->thread_count = 4;
+  /* Frame threading holds thread_count-1 frames back; too much latency for a live feed. */
+  if (low_delay) {
+    codec_ctx->thread_type = FF_THREAD_SLICE;
+    codec_ctx->flags      |= AV_CODEC_FLAG_LOW_DELAY;
+  }
+}
+
 static int open_ffmpeg_decoder(
     const char* filename, const char* log_prefix,
     bool use_screen_capture, const char* screen_input, int capture_w, int capture_h, int capture_fps,
     enum AVPixelFormat target_fmt, int target_w, int target_h,
-    bool hwaccel,
+    bool hwaccel, struct live_open_params* live,
     AVFormatContext** out_fmt_ctx, AVCodecContext** out_codec_ctx,
     struct SwsContext** out_sws_ctx, AVFrame** out_av_frame,
     AVFrame** out_yuv_frame, AVPacket** out_av_packet,
@@ -471,6 +497,8 @@ static int open_ffmpeg_decoder(
     int* out_video_stream_idx) {
   char errbuf[256];
   int ret;
+  char shown[256];
+  url_redact(filename, shown, sizeof(shown));
 
   *out_hw_device_ctx = NULL;
   *out_hw_pix_fmt    = AV_PIX_FMT_NONE;
@@ -500,13 +528,28 @@ static int open_ffmpeg_decoder(
       LOG_ERROR("%s: cannot open x11grab source %s: %s", log_prefix, input_url, errbuf);
       return -1;
     }
+  } else if (live != NULL) {
+    const AVInputFormat* in_fmt = av_find_input_format(live->format);
+    if (in_fmt == NULL) {
+      LOG_ERROR("%s: this FFmpeg build has no '%s' demuxer", log_prefix, live->format);
+      avformat_free_context(*out_fmt_ctx);
+      *out_fmt_ctx = NULL;
+      return -1;
+    }
+    ret = avformat_open_input(out_fmt_ctx, filename, in_fmt, live->options);
   } else {
     ret = avformat_open_input(out_fmt_ctx, filename, NULL, NULL);
   }
   if (ret < 0) {
     av_strerror(ret, errbuf, sizeof(errbuf));
+    /* A camera that is down is routine for live input; the caller rate-limits the report. */
+    if (live != NULL) {
+      snprintf(live->open_error, sizeof(live->open_error), "%s",
+               ret == AVERROR_EXIT ? "timed out" : errbuf);
+      return -1;
+    }
     LOG_ERROR("%s: cannot open %s: %s", log_prefix,
-              use_screen_capture ? "x11grab input" : filename, errbuf);
+              use_screen_capture ? "x11grab input" : shown, errbuf);
     return -1;
   }
   ret = avformat_find_stream_info(*out_fmt_ctx, NULL);
@@ -520,12 +563,19 @@ static int open_ffmpeg_decoder(
   *out_video_stream_idx = av_find_best_stream(*out_fmt_ctx, AVMEDIA_TYPE_VIDEO,
                                                -1, -1, NULL, 0);
   if (*out_video_stream_idx < 0) {
-    LOG_ERROR("%s: no video stream in %s", log_prefix, filename);
+    LOG_ERROR("%s: no video stream in %s", log_prefix, shown);
     avformat_close_input(out_fmt_ctx);
     return -1;
   }
 
   AVStream* stream = (*out_fmt_ctx)->streams[*out_video_stream_idx];
+  /* A live server can answer DESCRIBE for a stalled source and probing then times out without a picture size. */
+  if (live != NULL && (stream->codecpar->width <= 0 || stream->codecpar->height <= 0)) {
+    snprintf(live->open_error, sizeof(live->open_error), "%s",
+             "no video received while probing the stream");
+    avformat_close_input(out_fmt_ctx);
+    return -1;
+  }
   const AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
   if (codec == NULL) {
     LOG_ERROR("%s: no decoder for codec_id=%d", log_prefix,
@@ -548,7 +598,7 @@ static int open_ffmpeg_decoder(
     avformat_close_input(out_fmt_ctx);
     return -1;
   }
-  (*out_codec_ctx)->thread_count = 4;
+  set_decoder_threading(*out_codec_ctx, live != NULL);
 
   /* Hardware decode is armed before avcodec_open2(): the device context and
    * get_format callback must be in place when the decoder negotiates its
@@ -586,7 +636,7 @@ static int open_ffmpeg_decoder(
       avformat_close_input(out_fmt_ctx);
       return -1;
     }
-    (*out_codec_ctx)->thread_count = 4;
+    set_decoder_threading(*out_codec_ctx, live != NULL);
     ret = avcodec_open2(*out_codec_ctx, codec, NULL);
   }
   if (ret < 0) {
@@ -656,7 +706,7 @@ static int open_ffmpeg_decoder(
   }
 
   LOG_INFO("%s: opened '%s' Codec=%s %dx%d %s -> %dx%d %s (hwaccel=%s)",
-           log_prefix, filename, codec->name,
+           log_prefix, shown, codec->name,
            (*out_codec_ctx)->width, (*out_codec_ctx)->height,
            ffmpeg_fmt_name((*out_codec_ctx)->pix_fmt),
            target_w, target_h, ffmpeg_fmt_name(target_fmt),
@@ -689,10 +739,387 @@ static void close_ffmpeg_decoder(
 }
 
 /* =========================================================================
+ * Live network source (RTSP)
+ *
+ * A capture thread owns the demuxer and decoder, converts every frame into
+ * a spare buffer and publishes it by pointer swap. Consumers take the newest
+ * frame without blocking, or re-send the previous one, so TX stays locked to
+ * the configured fps whatever the camera clock, network jitter or outages do.
+ * Lost streams are reopened in the background with exponential backoff.
+ * ========================================================================= */
+
+#define LIVE_FORMAT              "rtsp"
+#define LIVE_PROTOCOL_WHITELIST  "rtsp,rtp,udp,tcp"
+#define LIVE_ANALYZE_DURATION_US 2000000
+#define LIVE_MAX_DELAY_US        500000
+#define LIVE_UDP_BUFFER_BYTES    (4 * 1024 * 1024)
+#define LIVE_SLEEP_SLICE_MS      50
+#define LIVE_MAX_BACKOFF_MS      10000
+#define LIVE_LOG_EVERY_N_FAILS   12   /* after the first few, while the stream stays down */
+#define LIVE_ENV_USERNAME        "DVLEDTX_RTSP_USERNAME"
+#define LIVE_ENV_PASSWORD        "DVLEDTX_RTSP_PASSWORD"
+
+struct live_source {
+  const struct dvledtx_context* app;
+  char         log_prefix[64];
+  char*        url;             /* may hold credentials: never log it */
+  pthread_t    thread;
+  _Atomic bool stop;
+  int64_t      io_deadline_us;  /* av_gettime_relative() bound on the blocking call in progress */
+
+  pthread_mutex_t lock;
+  AVFrame*     ready;           /* newest converted frame (lock) */
+  bool         fresh;           /* ready not yet taken (lock) */
+  uint64_t     published, taken, repeated, overwritten;  /* (lock) */
+
+  /* Capture thread only */
+  AVFormatContext*   fmt_ctx;
+  AVCodecContext*    codec_ctx;
+  struct SwsContext* sws_ctx;
+  AVFrame*           av_frame;
+  AVFrame*           back;      /* conversion target, swapped with ready */
+  AVPacket*          av_packet;
+  int                video_stream_idx;
+  AVBufferRef*       hw_device_ctx;
+  enum AVPixelFormat hw_pix_fmt;
+  AVFrame*           sw_frame;
+  int                hw_xfer_failures;
+  bool               hwaccel_disabled;
+  int64_t            last_frame_us;
+  uint64_t           reconnects;
+};
+
+static bool live_should_stop(const struct live_source* ls) {
+  return atomic_load(&ls->stop) || session_manager_should_exit();
+}
+
+/* Lets shutdown and the read deadline abort any blocking FFmpeg network call. */
+static int live_interrupt_cb(void* opaque) {
+  const struct live_source* ls = opaque;
+  if (live_should_stop(ls)) return 1;
+  return av_gettime_relative() > ls->io_deadline_us;
+}
+
+static void live_sleep_ms(const struct live_source* ls, int ms) {
+  for (int slept = 0; slept < ms && live_should_stop(ls) == false; slept += LIVE_SLEEP_SLICE_MS)
+    av_usleep(LIVE_SLEEP_SLICE_MS * 1000);
+}
+
+/* Percent-encode everything but RFC 3986 unreserved characters. */
+static void live_pct_encode(const char* in, char* out) {
+  static const char hex[] = "0123456789ABCDEF";
+  for (; *in != '\0'; in++) {
+    unsigned char c = (unsigned char)*in;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '.' || c == '_' || c == '~') {
+      *out++ = (char)c;
+    } else {
+      *out++ = '%';
+      *out++ = hex[c >> 4];
+      *out++ = hex[c & 0x0f];
+    }
+  }
+  *out = '\0';
+}
+
+/* tx_url with credentials from the environment, which override any in the URL. */
+static char* live_build_url(const char* url, const char* log_prefix) {
+  const char* user = getenv(LIVE_ENV_USERNAME);
+  const char* pass = getenv(LIVE_ENV_PASSWORD);
+  if (user == NULL) user = "";
+  if (pass == NULL) pass = "";
+  if (user[0] == '\0' && pass[0] == '\0') return strdup(url);
+
+  const char* userinfo = NULL;
+  size_t userinfo_len = url_userinfo(url, &userinfo);
+  const char* rest = (userinfo_len > 0) ? userinfo + userinfo_len : url + URL_RTSP_SCHEME_LEN;
+  if (userinfo_len > 0)
+    LOG_WARN("%s: tx_url credentials overridden by %s/%s", log_prefix,
+             LIVE_ENV_USERNAME, LIVE_ENV_PASSWORD);
+
+  size_t cap = URL_RTSP_SCHEME_LEN + 3 * (strlen(user) + strlen(pass)) + 2 + strlen(rest) + 1;
+  char* out = malloc(cap);
+  if (out == NULL) return NULL;
+
+  char* p = out;
+  memcpy(p, URL_RTSP_SCHEME, URL_RTSP_SCHEME_LEN);
+  p += URL_RTSP_SCHEME_LEN;
+  live_pct_encode(user, p);
+  p += strlen(p);
+  if (pass[0] != '\0') {
+    *p++ = ':';
+    live_pct_encode(pass, p);
+    p += strlen(p);
+  }
+  *p++ = '@';
+  memcpy(p, rest, strlen(rest) + 1);
+  LOG_INFO("%s: using RTSP credentials from the environment", log_prefix);
+  return out;
+}
+
+static AVFrame* live_alloc_black_frame(const struct dvledtx_context* app) {
+  AVFrame* frame = av_frame_alloc();
+  if (frame == NULL) return NULL;
+  frame->format = app->fmt;
+  frame->width  = (int)(app->scale_width  > 0 ? app->scale_width  : app->width);
+  frame->height = (int)(app->scale_height > 0 ? app->scale_height : app->height);
+  if (av_frame_get_buffer(frame, 32) < 0) {
+    av_frame_free(&frame);
+    return NULL;
+  }
+  ptrdiff_t linesize[4] = { frame->linesize[0], frame->linesize[1],
+                            frame->linesize[2], frame->linesize[3] };
+  av_image_fill_black(frame->data, linesize, app->fmt, AVCOL_RANGE_MPEG,
+                      frame->width, frame->height);
+  return frame;
+}
+
+static void live_close_input(struct live_source* ls) {
+  close_ffmpeg_decoder(&ls->fmt_ctx, &ls->codec_ctx, &ls->sws_ctx,
+                       &ls->av_frame, &ls->back, &ls->av_packet,
+                       &ls->hw_device_ctx, &ls->sw_frame);
+}
+
+static int live_open_input(struct live_source* ls, char* err, size_t err_size) {
+  const struct dvledtx_context* app = ls->app;
+  int64_t timeout_us = (int64_t)app->rtsp_timeout_ms * 1000;
+
+  ls->fmt_ctx = avformat_alloc_context();
+  if (ls->fmt_ctx == NULL) return -1;
+  ls->fmt_ctx->interrupt_callback.callback = live_interrupt_cb;
+  ls->fmt_ctx->interrupt_callback.opaque   = ls;
+
+  AVDictionary* opts = NULL;
+  av_dict_set(&opts, "rtsp_transport", app->rtsp_tcp ? "tcp" : "udp", 0);
+  av_dict_set_int(&opts, "timeout", timeout_us, 0);
+  av_dict_set(&opts, "allowed_media_types", "video", 0);
+  av_dict_set(&opts, "protocol_whitelist", LIVE_PROTOCOL_WHITELIST, 0);
+  av_dict_set(&opts, "fflags", "nobuffer", 0);
+  av_dict_set_int(&opts, "max_delay", LIVE_MAX_DELAY_US, 0);
+  av_dict_set_int(&opts, "analyzeduration", LIVE_ANALYZE_DURATION_US, 0);
+  if (app->rtsp_tcp == false)
+    av_dict_set_int(&opts, "buffer_size", LIVE_UDP_BUFFER_BYTES, 0);
+  struct live_open_params params = { .format = LIVE_FORMAT, .options = &opts };
+  snprintf(err, err_size, "%s", "cannot open stream");
+
+  /* Covers connect + DESCRIBE/SETUP/PLAY + stream probing. */
+  ls->io_deadline_us = av_gettime_relative() + timeout_us + LIVE_ANALYZE_DURATION_US;
+  int ret = open_ffmpeg_decoder(
+    ls->url, ls->log_prefix, false, NULL, 0, 0, 0,
+    app->fmt,
+    (int)(app->scale_width  > 0 ? app->scale_width  : app->width),
+    (int)(app->scale_height > 0 ? app->scale_height : app->height),
+    app->hwaccel && ls->hwaccel_disabled == false, &params,
+    &ls->fmt_ctx, &ls->codec_ctx, &ls->sws_ctx,
+    &ls->av_frame, &ls->back, &ls->av_packet,
+    &ls->hw_device_ctx, &ls->hw_pix_fmt, &ls->sw_frame,
+    &ls->video_stream_idx);
+  av_dict_free(&opts);
+  if (ret < 0) {
+    if (params.open_error[0] != '\0') snprintf(err, err_size, "%s", params.open_error);
+    return -1;
+  }
+
+  ls->hw_xfer_failures = 0;
+  ls->last_frame_us    = av_gettime_relative();
+  return 0;
+}
+
+/* Convert ls->av_frame into ls->back and publish it. Returns -1 to force a reconnect. */
+static int live_publish_frame(struct live_source* ls) {
+  const AVFrame* src = hwaccel_map_to_cpu(ls->hw_device_ctx, ls->hw_pix_fmt,
+                                          ls->av_frame, ls->sw_frame, ls->log_prefix);
+  if (src == NULL) {
+    if (++ls->hw_xfer_failures >= HWACCEL_MAX_XFER_FAILURES) {
+      LOG_WARN("%s: %d consecutive hardware transfers failed, reconnecting on CPU",
+               ls->log_prefix, ls->hw_xfer_failures);
+      ls->hwaccel_disabled = true;
+      return -1;
+    }
+    return 0;
+  }
+  ls->hw_xfer_failures = 0;
+
+  if (ensure_sws_ctx(&ls->sws_ctx, src, ls->back, ls->log_prefix) < 0) return 0;
+  if (convert_frame_format(ls->sws_ctx, src, src->height, ls->back) <= 0) return 0;
+  ls->last_frame_us = av_gettime_relative();
+
+  pthread_mutex_lock(&ls->lock);
+  AVFrame* spare = ls->ready;
+  ls->ready = ls->back;
+  ls->back  = spare;
+  if (ls->fresh) ls->overwritten++;
+  ls->fresh = true;
+  ls->published++;
+  pthread_mutex_unlock(&ls->lock);
+  return 0;
+}
+
+/* Read one packet and publish whatever it decodes to. Returns -1 when the stream is lost. */
+static int live_read_once(struct live_source* ls, int64_t timeout_us) {
+  char errbuf[128];
+
+  ls->io_deadline_us = av_gettime_relative() + timeout_us;
+  int ret = av_read_frame(ls->fmt_ctx, ls->av_packet);
+  if (ret == AVERROR(EAGAIN)) {
+    av_usleep(1000);
+  } else if (ret < 0) {
+    if (live_should_stop(ls)) return -1;
+    if (ret == AVERROR_EXIT) {
+      LOG_WARN("%s: no data for %d ms", ls->log_prefix, ls->app->rtsp_timeout_ms);
+    } else {
+      av_strerror(ret, errbuf, sizeof(errbuf));
+      LOG_WARN("%s: read failed: %s", ls->log_prefix,
+               ret == AVERROR_EOF ? "stream ended" : errbuf);
+    }
+    return -1;
+  } else if (ls->av_packet->stream_index != ls->video_stream_idx) {
+    av_packet_unref(ls->av_packet);
+  } else {
+    /* Packets damaged by network loss are rejected here; the decoder resyncs on the next keyframe. */
+    ret = avcodec_send_packet(ls->codec_ctx, ls->av_packet);
+    av_packet_unref(ls->av_packet);
+    if (ret >= 0 || ret == AVERROR(EAGAIN)) {
+      while ((ret = avcodec_receive_frame(ls->codec_ctx, ls->av_frame)) >= 0) {
+        int pub = live_publish_frame(ls);
+        av_frame_unref(ls->av_frame);
+        if (pub < 0) return -1;
+      }
+      if (ret != AVERROR(EAGAIN) && ret != AVERROR_EOF) {
+        av_strerror(ret, errbuf, sizeof(errbuf));
+        LOG_WARN("%s: decode failed: %s", ls->log_prefix, errbuf);
+        return -1;
+      }
+    }
+  }
+
+  /* Connected but no picture (video stalled, only non-video packets, undecodable stream). */
+  if (av_gettime_relative() - ls->last_frame_us > timeout_us) {
+    LOG_WARN("%s: no video frame for %d ms", ls->log_prefix, ls->app->rtsp_timeout_ms);
+    return -1;
+  }
+  return 0;
+}
+
+static void* live_capture_thread(void* arg) {
+  struct live_source* ls = arg;
+  const int64_t timeout_us = (int64_t)ls->app->rtsp_timeout_ms * 1000;
+  const int max_backoff_ms = (ls->app->rtsp_reconnect_ms > LIVE_MAX_BACKOFF_MS)
+                             ? ls->app->rtsp_reconnect_ms : LIVE_MAX_BACKOFF_MS;
+  int backoff_ms = ls->app->rtsp_reconnect_ms;
+  int fails = 0;
+  char err[256];
+
+  while (live_should_stop(ls) == false) {
+    if (ls->fmt_ctx == NULL) {
+      if (live_open_input(ls, err, sizeof(err)) < 0) {
+        if (live_should_stop(ls)) break;
+        fails++;
+        if (fails <= 3 || fails % LIVE_LOG_EVERY_N_FAILS == 0)
+          LOG_WARN("%s: stream unavailable (%s), attempt %d, retrying in %d ms",
+                   ls->log_prefix, err, fails, backoff_ms);
+        live_sleep_ms(ls, backoff_ms);
+        backoff_ms = (backoff_ms > max_backoff_ms / 2) ? max_backoff_ms : backoff_ms * 2;
+        continue;
+      }
+      if (fails > 3)
+        LOG_INFO("%s: stream available again after %d attempts", ls->log_prefix, fails);
+      fails = 0;
+      backoff_ms = ls->app->rtsp_reconnect_ms;
+    }
+
+    if (live_read_once(ls, timeout_us) < 0) {
+      live_close_input(ls);
+      if (live_should_stop(ls)) break;
+      ls->reconnects++;
+      LOG_WARN("%s: stream lost, reconnecting in %d ms (reconnect #%" PRIu64 ")",
+               ls->log_prefix, backoff_ms, ls->reconnects);
+      live_sleep_ms(ls, backoff_ms);
+    }
+  }
+
+  live_close_input(ls);
+  return NULL;
+}
+
+struct live_source* live_source_start(const struct dvledtx_context* app,
+                                      const char* log_prefix, AVFrame** out_frame) {
+  struct live_source* ls = calloc(1, sizeof(*ls));
+  if (ls == NULL) return NULL;
+  if (pthread_mutex_init(&ls->lock, NULL) != 0) {
+    free(ls);
+    return NULL;
+  }
+  ls->app              = app;
+  ls->video_stream_idx = -1;
+  ls->hw_pix_fmt       = AV_PIX_FMT_NONE;
+  atomic_init(&ls->stop, false);
+  snprintf(ls->log_prefix, sizeof(ls->log_prefix), "%s", log_prefix);
+
+  ls->url = live_build_url(app->tx_url, ls->log_prefix);
+  ls->ready = live_alloc_black_frame(app);
+  AVFrame* front = live_alloc_black_frame(app);
+  if (ls->url == NULL || ls->ready == NULL || front == NULL ||
+      pthread_create(&ls->thread, NULL, live_capture_thread, ls) != 0) {
+    LOG_ERROR("%s: cannot start live source", ls->log_prefix);
+    av_frame_free(&front);
+    av_frame_free(&ls->ready);
+    if (ls->url != NULL) explicit_bzero(ls->url, strlen(ls->url));
+    free(ls->url);
+    pthread_mutex_destroy(&ls->lock);
+    free(ls);
+    return NULL;
+  }
+
+  char shown[256];
+  url_redact(app->tx_url, shown, sizeof(shown));
+  LOG_INFO("%s: live source %s (transport=%s), black until the first frame arrives",
+           ls->log_prefix, shown, app->rtsp_tcp ? "tcp" : "udp");
+  *out_frame = front;
+  return ls;
+}
+
+bool live_source_take(struct live_source* ls, AVFrame** frame) {
+  pthread_mutex_lock(&ls->lock);
+  bool fresh = ls->fresh;
+  if (fresh) {
+    AVFrame* newest = ls->ready;
+    ls->ready = *frame;
+    *frame    = newest;
+    ls->fresh = false;
+    ls->taken++;
+  } else {
+    ls->repeated++;
+  }
+  pthread_mutex_unlock(&ls->lock);
+  return fresh;
+}
+
+void live_source_stop(struct live_source* ls) {
+  if (ls == NULL) return;
+  atomic_store(&ls->stop, true);
+  pthread_join(ls->thread, NULL);
+
+  LOG_INFO("%s: stopped: %" PRIu64 " frames decoded, %" PRIu64 " sent, %" PRIu64
+           " repeated, %" PRIu64 " superseded before send, %" PRIu64 " reconnects",
+           ls->log_prefix, ls->published, ls->taken, ls->repeated,
+           ls->overwritten, ls->reconnects);
+  av_frame_free(&ls->ready);
+  explicit_bzero(ls->url, strlen(ls->url));
+  free(ls->url);
+  pthread_mutex_destroy(&ls->lock);
+  free(ls);
+}
+
+/* =========================================================================
  * Open/close shared FFmpeg decoder (multi-session input path)
  * ========================================================================= */
 int open_shared_ffmpeg(struct shared_decode_ctx* dec, const char* filename) {
   const struct dvledtx_context* app = dec->app;
+  if (app->use_rtsp) {
+    dec->live = live_source_start(app, "Shared RTSP", &dec->yuv_frame);
+    return (dec->live != NULL) ? 0 : -1;
+  }
   int target_w = (int)(app->scale_width  > 0 ? app->scale_width  : app->width);
   int target_h = (int)(app->scale_height > 0 ? app->scale_height : app->height);
   /* filename may be empty when screen capture is enabled (app->tx_url is
@@ -703,7 +1130,7 @@ int open_shared_ffmpeg(struct shared_decode_ctx* dec, const char* filename) {
     effective_source, "Shared decode",
     app->use_screen_capture, app->screen_input, (int)app->width, (int)app->height, app->fps,
     app->fmt, target_w, target_h,
-    app->hwaccel && dec->hwaccel_disabled == false,
+    app->hwaccel && dec->hwaccel_disabled == false, NULL,
     &dec->fmt_ctx, &dec->codec_ctx, &dec->sws_ctx,
     &dec->av_frame, &dec->yuv_frame, &dec->av_packet,
     &dec->hw_device_ctx, &dec->hw_pix_fmt, &dec->sw_frame,
@@ -711,6 +1138,8 @@ int open_shared_ffmpeg(struct shared_decode_ctx* dec, const char* filename) {
 }
 
 void close_shared_ffmpeg(struct shared_decode_ctx* dec) {
+  live_source_stop(dec->live);
+  dec->live = NULL;
   close_ffmpeg_decoder(
     &dec->fmt_ctx, &dec->codec_ctx, &dec->sws_ctx,
     &dec->av_frame, &dec->yuv_frame, &dec->av_packet,
@@ -729,7 +1158,7 @@ static int open_ffmpeg_source(struct st20p_tx_ctx* ctx, const char* filename) {
     filename, log_prefix,
     ctx->app->use_screen_capture, ctx->app->screen_input, (int)ctx->app->width, (int)ctx->app->height, ctx->app->fps,
     ctx->app->fmt, target_w, target_h,
-    ctx->app->hwaccel && ctx->hwaccel_disabled == false,
+    ctx->app->hwaccel && ctx->hwaccel_disabled == false, NULL,
     &ctx->fmt_ctx, &ctx->codec_ctx, &ctx->sws_ctx,
     &ctx->av_frame, &ctx->yuv_frame, &ctx->av_packet,
     &ctx->hw_device_ctx, &ctx->hw_pix_fmt, &ctx->sw_frame,
@@ -740,6 +1169,8 @@ static int open_ffmpeg_source(struct st20p_tx_ctx* ctx, const char* filename) {
 
 void close_ffmpeg_source(struct st20p_tx_ctx* ctx) {
   if (ctx->use_ffmpeg == false) return;
+  live_source_stop(ctx->live);
+  ctx->live = NULL;
   close_ffmpeg_decoder(
     &ctx->fmt_ctx, &ctx->codec_ctx, &ctx->sws_ctx,
     &ctx->av_frame, &ctx->yuv_frame, &ctx->av_packet,
@@ -752,6 +1183,16 @@ void close_ffmpeg_source(struct st20p_tx_ctx* ctx) {
 int load_video_source(struct st20p_tx_ctx* ctx, const char* filename) {
   if (ctx->app->use_screen_capture == true) {
     return open_ffmpeg_source(ctx, ctx->app->screen_input);
+  }
+
+  if (ctx->app->use_rtsp == true) {
+    char log_prefix[64];
+    snprintf(log_prefix, sizeof(log_prefix), "ST20P TX(%d) RTSP", ctx->idx);
+    ctx->live = live_source_start(ctx->app, log_prefix, &ctx->yuv_frame);
+    if (ctx->live == NULL) return -1;
+    /* Full-resolution frame like the decode path, so crop offsets apply. */
+    ctx->use_ffmpeg = true;
+    return 0;
   }
 
   if (!filename || strlen(filename) == 0) {
@@ -834,6 +1275,12 @@ int load_video_source(struct st20p_tx_ctx* ctx, const char* filename) {
  * false on error or when the exit flag is set.
  */
 bool ffmpeg_decode_next_frame(struct st20p_tx_ctx* ctx) {
+  /* Live input never blocks here: the MTL frame ring paces this loop. */
+  if (ctx->live != NULL) {
+    live_source_take(ctx->live, &ctx->yuv_frame);
+    return true;
+  }
+
   /* sws_ctx is not checked: with hardware decode it is built lazily by
    * ensure_sws_ctx() once the downloaded frame format is known. */
   if (ctx->fmt_ctx == NULL || ctx->codec_ctx == NULL ||

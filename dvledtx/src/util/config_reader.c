@@ -6,6 +6,7 @@
 #include "util/config_reader.h"
 #include "app_context.h"
 #include "util/logger.h"
+#include "util/url.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -261,6 +262,9 @@ int peek_config_log_file(const char* config_file, char* out_buf, size_t out_size
  *       -- "nic_index" is optional but, if present, must equal the entry's
  *          position in the array (0, 1, 2, ...); parsing fails otherwise.
  *     "video": { "width": N, "height": N, "tx_url": "..." },
+ *       -- with "input_mode": "rtsp", tx_url is an rtsp:// URL and the optional
+ *          "rtsp_transport" ("tcp"|"udp"), "rtsp_timeout_ms" and
+ *          "rtsp_reconnect_ms" keys apply.
  *     "tx_video": { "scale_width": N, "scale_height": N, "fps": N, "fmt": "..." },
  *     "hwaccel": true,
  *          (optional — CPU decode by default; true tries VA-API and falls back
@@ -298,6 +302,9 @@ int parse_tx_config(const char* config_file, struct dvledtx_config* config) {
     const char* buf_end = json + nread;
     memset(config, 0, sizeof(*config));
     strncpy(config->input_mode, "file", sizeof(config->input_mode) - 1);
+    strncpy(config->rtsp_transport, "tcp", sizeof(config->rtsp_transport) - 1);
+    config->rtsp_timeout_ms   = RTSP_DEFAULT_TIMEOUT_MS;
+    config->rtsp_reconnect_ms = RTSP_DEFAULT_RECONNECT_MS;
 
     /* --- interfaces[] — parse all entries, growing arrays as needed --- */
     const char* ifaces_arr = find_array(json, buf_end, "interfaces");
@@ -398,7 +405,25 @@ int parse_tx_config(const char* config_file, struct dvledtx_config* config) {
         v = extract_json_int(video_obj, video_end, "height"); if (v > 0) config->height = v;
         extract_json_string(video_obj, video_end, "input_mode", config->input_mode, sizeof(config->input_mode));
         extract_json_string(video_obj, video_end, "screen_input", config->screen_input, sizeof(config->screen_input));
-        extract_json_string(video_obj, video_end, "tx_url", config->tx_url, sizeof(config->tx_url));
+
+        /* One spare byte detects truncation: a cut-off URL or path must not be used. */
+        char url[sizeof(config->tx_url) + 1] = {0};
+        if (extract_json_string(video_obj, video_end, "tx_url", url, sizeof(url)) != NULL) {
+            if (strlen(url) >= sizeof(config->tx_url)) {
+                LOG_ERROR("video.tx_url exceeds %zu characters", sizeof(config->tx_url) - 1);
+                free(json);
+                dvledtx_config_free(config);
+                return -1;
+            }
+            memcpy(config->tx_url, url, strlen(url) + 1);
+        }
+
+        extract_json_string(video_obj, video_end, "rtsp_transport",
+                            config->rtsp_transport, sizeof(config->rtsp_transport));
+        v = extract_json_int(video_obj, video_end, "rtsp_timeout_ms");
+        if (v != -1) config->rtsp_timeout_ms = v;
+        v = extract_json_int(video_obj, video_end, "rtsp_reconnect_ms");
+        if (v != -1) config->rtsp_reconnect_ms = v;
 
         if (strcmp(config->input_mode, "screen_capture") == 0 && config->screen_input[0] == '\0') {
             strncpy(config->screen_input, ":0.0+0,0", sizeof(config->screen_input) - 1);
@@ -555,6 +580,48 @@ void dvledtx_config_free(struct dvledtx_config* config) {
     config->session_count = config->session_cap = 0;
 }
 
+static int validate_rtsp_input(const struct dvledtx_config* config) {
+    if (url_is_rtsp(config->tx_url) == false) {
+        LOG_ERROR("video.tx_url must be an rtsp:// URL when input_mode is 'rtsp'");
+        return -1;
+    }
+    const char* authority = config->tx_url + URL_RTSP_SCHEME_LEN;
+    if (authority[0] == '\0' || authority[0] == '/' || authority[0] == '@') {
+        LOG_ERROR("video.tx_url has no host");
+        return -1;
+    }
+    for (const char* p = config->tx_url; *p != '\0'; p++) {
+        if ((unsigned char)*p <= 0x20 || (unsigned char)*p == 0x7f) {
+            LOG_ERROR("video.tx_url must not contain spaces or control characters");
+            return -1;
+        }
+    }
+    const char* userinfo = NULL;
+    if (url_userinfo(config->tx_url, &userinfo) > 0)
+        LOG_WARN("video.tx_url embeds credentials; prefer the DVLEDTX_RTSP_USERNAME / "
+                 "DVLEDTX_RTSP_PASSWORD environment variables");
+
+    if (strcmp(config->rtsp_transport, "tcp") != 0 &&
+        strcmp(config->rtsp_transport, "udp") != 0) {
+        LOG_ERROR("video.rtsp_transport '%s' is invalid (supported: tcp, udp)",
+                  config->rtsp_transport);
+        return -1;
+    }
+    if (config->rtsp_timeout_ms < RTSP_MIN_TIMEOUT_MS ||
+        config->rtsp_timeout_ms > RTSP_MAX_TIMEOUT_MS) {
+        LOG_ERROR("video.rtsp_timeout_ms %d out of range %d-%d", config->rtsp_timeout_ms,
+                  RTSP_MIN_TIMEOUT_MS, RTSP_MAX_TIMEOUT_MS);
+        return -1;
+    }
+    if (config->rtsp_reconnect_ms < RTSP_MIN_RECONNECT_MS ||
+        config->rtsp_reconnect_ms > RTSP_MAX_RECONNECT_MS) {
+        LOG_ERROR("video.rtsp_reconnect_ms %d out of range %d-%d", config->rtsp_reconnect_ms,
+                  RTSP_MIN_RECONNECT_MS, RTSP_MAX_RECONNECT_MS);
+        return -1;
+    }
+    return 0;
+}
+
 int validate_tx_config(const struct dvledtx_config* config) {
     /* Interface validation — loop over all parsed NICs */
     if (config->nic_count == 0) {
@@ -653,8 +720,10 @@ int validate_tx_config(const struct dvledtx_config* config) {
             LOG_ERROR("video.screen_input must be set when input_mode is 'screen_capture'");
             return -1;
         }
+    } else if (strcmp(config->input_mode, "rtsp") == 0) {
+        if (validate_rtsp_input(config) != 0) return -1;
     } else {
-        LOG_ERROR("unsupported input_mode '%s' (supported: file, screen_capture)",
+        LOG_ERROR("unsupported input_mode '%s' (supported: file, screen_capture, rtsp)",
                config->input_mode);
         return -1;
     }
@@ -722,7 +791,12 @@ int validate_tx_config(const struct dvledtx_config* config) {
     /* Video source file validation — screen_input was already validated
      * above in the "Input mode validation" block, so only check the file
      * path here when not in screen-capture mode. */
-    if (strcmp(config->input_mode, "screen_capture") != 0 && config->tx_url[0] != '\0') {
+    if (strcmp(config->input_mode, "screen_capture") != 0 &&
+        strcmp(config->input_mode, "rtsp") != 0 && config->tx_url[0] != '\0') {
+        if (url_is_rtsp(config->tx_url)) {
+            LOG_ERROR("video.tx_url is an RTSP URL: set video.input_mode to \"rtsp\"");
+            return -1;
+        }
         FILE* f = fopen(config->tx_url, "rb");
         if (!f) {
             LOG_ERROR("video source file not found: %s", config->tx_url);
@@ -913,6 +987,10 @@ int load_and_apply_config(struct dvledtx_context* app, const char* config_file) 
         app->screen_input[sizeof(app->screen_input) - 1] = '\0';
     }
     app->use_screen_capture = (strcmp(config.input_mode, "screen_capture") == 0);
+    app->use_rtsp           = (strcmp(config.input_mode, "rtsp") == 0);
+    app->rtsp_tcp           = (strcmp(config.rtsp_transport, "udp") != 0);
+    app->rtsp_timeout_ms    = config.rtsp_timeout_ms;
+    app->rtsp_reconnect_ms  = config.rtsp_reconnect_ms;
 
     /* Hardware decode (optional) */
     app->hwaccel = config.hwaccel;
@@ -956,6 +1034,8 @@ int load_and_apply_config(struct dvledtx_context* app, const char* config_file) 
                  config.interface_name[ni],
                  config.interface_sip[ni][0] ? config.interface_sip[ni] : "dhcp",
                  config.interface_dip[ni]);
+    char tx_url_shown[sizeof(config.tx_url)];
+    url_redact(config.tx_url, tx_url_shown, sizeof(tx_url_shown));
     if (config.scale_width > 0 && config.scale_height > 0)
          LOG_INFO("Video: %ux%u -> scale %ux%u %dfps %s mode=%s source=%s",
                config.width, config.height,
@@ -964,14 +1044,17 @@ int load_and_apply_config(struct dvledtx_context* app, const char* config_file) 
              config.input_mode[0] ? config.input_mode : "file",
              strcmp(config.input_mode, "screen_capture") == 0
                ? (config.screen_input[0] ? config.screen_input : "<none>")
-               : (config.tx_url[0] ? config.tx_url : "<none>"));
+               : (tx_url_shown[0] ? tx_url_shown : "<none>"));
     else
          LOG_INFO("Video: %ux%u %dfps %s mode=%s source=%s",
                config.width, config.height, config.fps, config.fmt,
              config.input_mode[0] ? config.input_mode : "file",
              strcmp(config.input_mode, "screen_capture") == 0
                ? (config.screen_input[0] ? config.screen_input : "<none>")
-               : (config.tx_url[0] ? config.tx_url : "<none>"));
+               : (tx_url_shown[0] ? tx_url_shown : "<none>"));
+    if (app->use_rtsp)
+        LOG_INFO("RTSP: transport=%s timeout=%d ms reconnect=%d ms",
+                 config.rtsp_transport, config.rtsp_timeout_ms, config.rtsp_reconnect_ms);
     for (int i = 0; i < config.session_count; i++)
         LOG_INFO("  Session %d: udp_port=%u pt=%u nic=%d crop=[%d,%d %dx%d]", i,
                config.sessions[i].udp_port, config.sessions[i].payload_type,
