@@ -49,4 +49,4 @@ RUN missing=$(ldd /usr/local/bin/dvledtx | grep 'not found' || true) && \
 USER mtl
 WORKDIR /home/mtl
 ENTRYPOINT ["dvledtx"]
-CMD ["--config", "/opt/dvled/dvledtx/config/tx_fullhd_single_session_noptp.json"]
+CMD ["--config", "/opt/dvled/dvledtx/config/tx_1session_12bit.json"]

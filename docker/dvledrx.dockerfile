@@ -11,6 +11,9 @@
 
 FROM mtl-dev AS build
 
+# Portable CPU baseline instead of the build host's -march=native.
+ARG MARCH=x86-64-v3
+
 SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
 
 RUN apt-get update && \
@@ -23,7 +26,7 @@ COPY meson.build meson_options.txt ./
 COPY dvledtx dvledtx
 COPY dvledrx dvledrx
 
-RUN meson setup build && \
+RUN meson setup build -Dmarch="${MARCH}" && \
     ninja -C build dvledrx/dvledrx
 
 

@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Host must already provide: IOMMU, NIC bound to vfio-pci, 2 MiB hugepages.
-# Requires the pinned MTL clone at ../Media-Transport-Library (commit 7bee2423).
+# Requires the pinned MTL clone at ../Media-Transport-Library (commit 4382abd7).
 #   docker compose build                      # base images + dvledtx + dvledrx
 #   docker compose build dvledtx dvledrx      # after app code changes (only app stages rebuild)
 #   docker compose up -d --no-build mtl-manager
@@ -98,6 +98,8 @@ services:
         ENABLE_MTL_TX: ${ENABLE_MTL_TX:-false}
     image: dvled/dvledtx:ubuntu24.04
     container_name: dvledtx
+    # Relative tx_url paths resolve against the mounted media directory.
+    working_dir: ${MEDIA_DIR:-/tmp}
     # Host IPC lets x11grab use MIT-SHM with the host Xorg (screen_capture configs).
     ipc: host
     group_add:
@@ -127,6 +129,7 @@ services:
         mtl-runtime: service:mtl-ffmpeg
       args:
         <<: *proxy-args
+        MARCH: ${MARCH:-x86-64-v3}
     image: dvled/dvledrx:ubuntu24.04
     container_name: dvledrx
     # Host IPC lets the renderer use MIT-SHM with the host Xorg instead of slow XPutImage.

@@ -1,6 +1,6 @@
 # Known Issues and Solutions
 
-Issues hit on real hardware (Intel E610 `8086:57b0` / ixgbe PF, MTL [`7bee242`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/7bee24231c864d12da6db2c2ffbfd3986717af5a) (26.01.0.DEV), DPDK 26.03 with MTL patches, Ubuntu 24.04). Always find the **first** error in the log; later lines are usually consequences.
+Issues hit on real hardware (Intel E610 `8086:57b0` / ixgbe PF, Ubuntu 24.04), found on MTL [`7bee242`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/7bee24231c864d12da6db2c2ffbfd3986717af5a) (26.01.0.DEV) with DPDK 26.03. The pin is now MTL [`4382abd`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/4382abd744105ad6d5a312b76e1f156c44828fce) (26.09.0.DEV) with DPDK 26.07; issues marked **Re-verify** may behave differently there. Always find the **first** error in the log; later lines are usually consequences.
 
 `<MTL>` = Media-Transport-Library checkout, `<BDF>` = NIC PCI address (e.g. `0000:04:00.0`).
 
@@ -43,9 +43,11 @@ Also at shutdown: `still has mbuf in mempool`, `frame N are still in converted`.
 
 **Fix (verified: 60 s, 30 fps, 0 drops):** reset the link before every run.
 ```bash
-sudo sh -c "<MTL>/script/nicctl.sh bind_kernel <BDF> && sleep 3 && <MTL>/script/nicctl.sh bind_pmd <BDF>"
+sudo sh -c "<MTL>/script/mtl_nicctl.sh bind_kernel <BDF> && sleep 3 && <MTL>/script/mtl_nicctl.sh bind_pmd <BDF>"
 ```
 If `bind_kernel` has nothing to fall back to (device left unbound), reboot and then redo hugepages and binding (see #2).
+
+**Re-verify:** DPDK 26.07 carries MTL patch `0015-net-ixgbe-keep-E610-PHY-powered-at-port-stop`, which changes the E610 link behaviour at port start.
 
 ## 2. Exit 255 right after a reboot
 
@@ -55,7 +57,7 @@ If `bind_kernel` has nothing to fall back to (device left unbound), reboot and t
 
 **Fix:**
 ```bash
-sudo sh -c 'sysctl -w vm.nr_hugepages=4096 && <MTL>/script/nicctl.sh bind_pmd <BDF>'
+sudo sh -c 'sysctl -w vm.nr_hugepages=4096 && <MTL>/script/mtl_nicctl.sh bind_pmd <BDF>'
 ```
 
 ## 3. Exit 255: `/dev/vfio/N: Permission denied`, `mtl_init` failed
@@ -76,13 +78,13 @@ sudo sh -c 'sysctl -w vm.nr_hugepages=4096 && <MTL>/script/nicctl.sh bind_pmd <B
 
 **Cause:** The PF came up with an invalid MAC, so unicast and multicast filtering drop the stream.
 
-**Fix (verified):** On the RX host, run `nicctl.sh bind_kernel <PF>`, then `nicctl.sh create_vf <PF>`, and use one of the VF BDFs (now `vfio-pci`, with a real MAC) in the RX `interfaces[].name`. This conflicts with #4 if RX PTP is needed.
+**Fix (verified):** On the RX host, run `mtl_nicctl.sh bind_kernel <PF>`, then `mtl_nicctl.sh create_vf <PF>`, and use one of the VF BDFs (now `vfio-pci`, with a real MAC) in the RX `interfaces[].name`. This conflicts with #4 if RX PTP is needed.
 
 ## 6. 12-bit formats rejected (`unsupported pixel format`)
 
 **Cause:** The FFmpeg `mtl_st20p` plugin was compiled from an older MTL that only knows 10-bit formats. Rebuilding MTL alone does not update it.
 
-**Fix:** Rebuild FFmpeg with the plugin sources from the pinned MTL `7bee242` commit (see README "Software Requirements").
+**Fix:** Rebuild FFmpeg with the plugin sources from the pinned MTL `4382abd` commit (see README "FFmpeg with the MTL Plugin").
 
 ## 7. Unit tests fail in CI with no diagnostic
 
@@ -167,11 +169,13 @@ Also check the decoder side: the log line `scaler ... (sws_threads=N)` should sh
 
 **Signature:** `mtl_st20p_write_header, mtl dev get fail`, then `avformat_write_header (mtl_st20p) failed: Input/output error`, then `Failed to initialize session manager`.
 
-**Cause (seen on an earlier build):** Only session 0 registers every NIC with MTL. The plugin compares later sessions' device params with `memcmp` and rejects the mismatch.
+**Cause (seen on `7bee242`):** Only session 0 registers every NIC with MTL. The plugin compares later sessions' device params with `memcmp` and rejects the mismatch.
 
-**Workaround:** Build with `bash scripts/build.sh -Denable_mtl_tx=true`, which passed with 4 VFs × 1 session. Re-verify on the current `dev` before treating this as open.
+**Re-verify:** the plugin at `4382abd` accepts a later session that loads a subset of the active ports (`mtl_dev_params_compatible()` in `ecosystem/ffmpeg_plugin/mtl_common.c`).
 
-**VF setup notes (TX):** create the VFs with `nicctl.sh create_vf <PF>`, then set each VF to `trust on` and `spoofchk off` with a unique MAC, and give each session its own `sip` and `dip:udp_port`.
+**Workaround:** Build with `bash scripts/build.sh -Denable_mtl_tx=true`, which passed with 4 VFs × 1 session.
+
+**VF setup notes (TX):** create the VFs with `mtl_nicctl.sh create_vf <PF>`, then set each VF to `trust on` and `spoofchk off` with a unique MAC, and give each session its own `sip` and `dip:udp_port`.
 
 ## 18. RX shows wrong colours, stripes, or no frames despite packets arriving
 
@@ -184,9 +188,9 @@ Also check the decoder side: the log line `scaler ... (sws_threads=N)` should sh
 
 ---
 
-## 19. (Pending) PTP on E610 PF: never locks, then TX freezes
+## 19. PTP on E610 PF: never locks, then TX freezes (Re-verify)
 
-> **Status: proposal, not approved.** The MTL change below is still under discussion and not merged. Do not apply it unless the user explicitly asks; use the workaround.
+> **Status:** found on `7bee242` + DPDK 26.03. The pinned MTL `4382abd` + DPDK 26.07 contain upstream fixes for causes 1 and 2 below, so the local MTL patch further down is not needed on the new pin. Not yet verified on E610 hardware; check cause 3 first.
 
 **Signature**
 ```
@@ -197,13 +201,13 @@ MTL: video_trs_ptp_tasklet ... invalid tsc cur <same value repeated>
 ```
 
 **Causes found (layered):**
-1. MTL enables timesync **before** `rte_eth_dev_start()`. Starting an ixgbe port resets the MAC and wipes the timesync registers (`err -22`).
-2. By default DPDK is built without `RTE_LIBRTE_IEEE1588`, so ixgbe never sets the TX-timestamp bit (`t3 tx timestamp timeout`).
-3. Later MTL (v26.09, `9762c314`) also leaves the E610 PHC frozen at its start value. The pinned `7bee242` is not affected, so stay on it.
+1. MTL enables timesync **before** `rte_eth_dev_start()`. Starting an ixgbe port resets the MAC and wipes the timesync registers (`err -22`). Fixed at `4382abd`: only ice enables timesync before start (`dev_timesync_before_start()` in `lib/src/dev/mt_dev.c`).
+2. By default DPDK is built without `RTE_LIBRTE_IEEE1588`, so ixgbe never sets the TX-timestamp bit (`t3 tx timestamp timeout`). Fixed in DPDK 26.07 by MTL patch `0016-net-ixgbe-set-IEEE1588-Tx-timestamp-bit-at-runtime`.
+3. MTL v26.09 (`9762c314`) left the E610 PHC frozen at its start value. `4382abd` is later than that; check the PHC advances before relying on PTP.
 
 **Workaround (no MTL change):** use `"ptp": { "enable": false }` (TSC pacing). Only `enable` is required; `pi` and `unicast` default to `false`.
 
-**Proposed fix (verified locally, pending review):** on MTL `7bee242` + DPDK 26.03:
+**Local fix for the old pin only (`7bee242` + DPDK 26.03, not approved, do not apply unless the user asks):**
 
 1. Patch `lib/src/dev/mt_dev.c` (`mt_dev_create()`, around line 1958):
    ```diff
@@ -226,5 +230,5 @@ MTL: video_trs_ptp_tasklet ... invalid tsc cur <same value repeated>
    cd <toolkit> && bash scripts/build.sh
    pkg-config --modversion mtl libdpdk     # confirm the installed libs are the ones just built
    ```
-- The FFmpeg plugin at `7bee242` already has the options dvledtx needs (`ptp_enable`, `pacing_way`); no dvledtx change is required.
+- The FFmpeg plugin at `4382abd` has the options dvledtx needs (`ptp_enable`, `ptp_pi`, `ptp_unicast`, `pacing_way`); no dvledtx change is required.
 - Build as a normal user and use `sudo` only for `install`, to avoid root-owned build dirs (#10).

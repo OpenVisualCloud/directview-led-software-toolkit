@@ -16,7 +16,7 @@ rx_c_args = [
   '-D_FORTIFY_SOURCE=2',
   '-O3',
 ]
-foreach arg : ['-march=native', '-funroll-loops']
+foreach arg : ['-march=' + get_option('march'), '-funroll-loops']
   if rx_cc.has_argument(arg)
     rx_c_args += [arg]
   endif

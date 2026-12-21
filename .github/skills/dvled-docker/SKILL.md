@@ -1,6 +1,6 @@
 ---
 name: dvled-docker
-description: 'Build and run MTL, FFmpeg (mtl_st20p), dvledtx and dvledrx in Docker containers. Use when: editing docker/*.dockerfile or docker/docker-compose.yml; building mtl:ubuntu24-builder, dvled/mtl-dev, dvled/mtl-ffmpeg, dvled/dvledtx, dvled/dvledrx images; running ffmpeg ST 2110-20 TX/RX in a container; running several TX/RX containers on one host; MtlManager / lcore sharing between containers; SR-IOV VFs per container (nicctl.sh create_tvf); X11 display, MIT-SHM, Xauthority, per_output monitors from a container; /dev/vfio busy or permission denied in a container; missing runtime libs in image; docker.sock permission denied; IGMP join delay.'
+description: 'Build and run MTL, FFmpeg (mtl_st20p), dvledtx and dvledrx in Docker containers. Use when: editing docker/*.dockerfile or docker/docker-compose.yml; building mtl:ubuntu24-builder, dvled/mtl-dev, dvled/mtl-ffmpeg, dvled/dvledtx, dvled/dvledrx images; running ffmpeg ST 2110-20 TX/RX in a container; running several TX/RX containers on one host; MtlManager / lcore sharing between containers; SR-IOV VFs per container (mtl_nicctl.sh create_tvf); X11 display, MIT-SHM, Xauthority, per_output monitors from a container; /dev/vfio busy or permission denied in a container; missing runtime libs in image; docker.sock permission denied; IGMP join delay.'
 argument-hint: 'Task, e.g. "build the images", "run 2 TX + 2 RX on VFs", "why is /dev/vfio busy"'
 ---
 
@@ -14,7 +14,7 @@ MTL and DPDK come **unchanged** from MTL's own `docker/ubuntu24.dockerfile` (bui
 
 | Image | Built from | Contents |
 |-------|-----------|----------|
-| `mtl:ubuntu24-builder` | `Media-Transport-Library/docker/ubuntu24.dockerfile`, target `builder` | eBPF/XDP, DPDK 26.03 + MTL patches, MTL, MtlManager, RxTxApp |
+| `mtl:ubuntu24-builder` | `Media-Transport-Library/docker/ubuntu24.dockerfile`, target `builder` | eBPF/XDP, DPDK 26.07 + MTL patches, MTL, MtlManager, RxTxApp |
 | `dvled/mtl-dev` | [docker/mtl-ffmpeg.dockerfile](../../../docker/mtl-ffmpeg.dockerfile), target `ffmpeg-builder` | + openh264, FFmpeg 7.0 with `mtl_st20p`, x11grab, VA-API (toolchain + headers) |
 | `dvled/mtl-ffmpeg` | same file, target `runtime` | Slim Ubuntu 24.04: `/usr/local` from dev, runtime libs, user `mtl` (uid 1000) in group `vfio` |
 | `dvled/dvledtx` | [docker/dvledtx.dockerfile](../../../docker/dvledtx.dockerfile) | Builds only `dvledtx` on `mtl-dev`, runs on `mtl-ffmpeg`; entrypoint `dvledtx` |
@@ -23,10 +23,11 @@ MTL and DPDK come **unchanged** from MTL's own `docker/ubuntu24.dockerfile` (bui
 Wiring is in [docker/docker-compose.yml](../../../docker/docker-compose.yml): app images use named build contexts `mtl-dev: service:mtl-dev` and `mtl-runtime: service:mtl-ffmpeg`. Build context is the repo root; [.dockerignore](../../../.dockerignore) sends only `meson.build`, `meson_options.txt`, `dvledtx/`, `dvledrx/`.
 
 Rules to preserve:
-- Do not use MTL's `final` stage: at `7bee2423` it copies only `/install` and misses the DPDK libs.
+- Do not base images on MTL's `final` stage: it has no FFmpeg, and its fixed user `imtl` and `vfio` GID 2110 do not match the host.
 - Root `meson.build` configures both apps, so each app Dockerfile copies both source trees and X11 dev libs, but compiles only its own target.
 - Every runtime stage ends with an `ldd ... | grep 'not found'` check. Keep it: MTL's builder auto-enables optional deps (sndio, Xv, xcb-shape, ibverbs) whose runtime packages must be listed.
-- Stop containers with SIGINT (`stop_signal: SIGINT`). Unclean exits can leave the E610 TX queue hung on the next start.
+- Stop containers with SIGINT (`stop_signal: SIGINT`). Unclean exits can leave the E610 TX queue hung on the next start. Keep `procps` in the runtime image for `pkill -INT`.
+- MTL's builder compiles DPDK and MTL with `-march=native` of the build host. dvledrx uses the `MARCH` build arg (default `x86-64-v3`) instead, but the image as a whole only runs on CPUs with the build host's features: build on the oldest CPU generation that will run it.
 
 ## Host Prerequisites
 
@@ -39,7 +40,7 @@ Rules to preserve:
 2. Pinned MTL clone in the repo root (gitignored):
    ```bash
    git clone https://github.com/OpenVisualCloud/Media-Transport-Library.git
-   git -C Media-Transport-Library checkout 7bee24231c864d12da6db2c2ffbfd3986717af5a
+   git -C Media-Transport-Library checkout 4382abd744105ad6d5a312b76e1f156c44828fce
    ```
 3. Same as bare metal, lost on reboot: IOMMU on, 2 MiB hugepages (`HugePages_Free` > 0), NIC ports or VFs bound to `vfio-pci`, udev rule giving `/dev/vfio/*` to group `vfio`.
 4. No hugetlbfs mount is needed in the container: MTL starts EAL with `--in-memory`.
@@ -53,7 +54,7 @@ docker compose build dvledtx dvledrx              # after app code changes only
 ENABLE_MTL_TX=true docker compose build dvledtx   # direct-MTL TX path
 ```
 
-Build args: `USER_UID`/`USER_GID` (default 1000, must match the X session owner), `VFIO_GID` (host `getent group vfio`, default 1002). At run time compose also adds `VFIO_GID` from the environment, so set `VFIO_GID=$(getent group vfio | cut -d: -f3)` on a host whose vfio GID differs from the build host.
+Build args: `USER_UID`/`USER_GID` (default 1000, must match the X session owner), `VFIO_GID` (host `getent group vfio`, default 1002), `MARCH` (dvledrx `-march`, default `x86-64-v3`). At run time compose also adds `VFIO_GID` from the environment, so set `VFIO_GID=$(getent group vfio | cut -d: -f3)` on a host whose vfio GID differs from the build host.
 
 ## Run
 
@@ -71,7 +72,7 @@ docker compose run --rm --entrypoint bash dvledtx # shell in an app image
 |----------|---------|---------|
 | `TX_CONFIG` / `RX_CONFIG` | `tx_1session_12bit.json` / `rx_fullhd_1session.json` | Config file name |
 | `TX_CONFIG_DIR` / `RX_CONFIG_DIR` | `../dvledtx/config` / `../dvledrx/config` | Host dir mounted read-only as the config dir |
-| `MEDIA_DIR` | `/tmp` | Mounted at the **same path**, so absolute `tx_url` paths work unchanged |
+| `MEDIA_DIR` | `/tmp` | Mounted at the **same path**, so absolute `tx_url` paths work unchanged; also the dvledtx working dir, so relative `tx_url` paths resolve in it |
 | `DVLED_DISPLAY` | `:0` | X display |
 | `XAUTH_FILE` | `/run/user/1000/gdm/Xauthority` | X auth cookie of the desktop session |
 | `RENDER_GID` | `992` | Host `render` group, for VA-API (`hwaccel: true`) |
@@ -115,15 +116,15 @@ docker exec mtl-ffmpeg pkill -INT ffmpeg
 
 ```bash
 cd Media-Transport-Library/script
-sudo env PATH="$PATH" ./nicctl.sh create_tvf <PF_BDF> 2     # PF -> ixgbe, 2 trusted VFs -> vfio-pci
+sudo env PATH="$PATH" ./mtl_nicctl.sh create_tvf <PF_BDF> 2     # PF -> ixgbe, 2 trusted VFs -> vfio-pci
 # dvledrx cannot reach the PF from a container ("VF setup: cannot find PF netdev"), so do it on the host:
 sudo sh -c 'ip link set <pf_if> promisc on; for vf in 0 1; do ip link set <pf_if> vf $vf trust on spoofchk off; done'
-./nicctl.sh list all                                         # VF BDFs, e.g. 0000:03:10.0
+./mtl_nicctl.sh list all                                         # VF BDFs, e.g. 0000:03:10.0
 ```
 - E610 VF is `8086:57ad`, supported by the DPDK ixgbe PMD.
 - `/dev/vfio` devices are resolved at container creation: **recreate** containers after creating VFs.
 - VFs, PF promisc and trust settings are lost on reboot.
-- Back to PF mode: `nicctl.sh disable_vf <PF>` then `nicctl.sh bind_pmd <PF>`.
+- Back to PF mode: `mtl_nicctl.sh disable_vf <PF>` then `mtl_nicctl.sh bind_pmd <PF>`.
 - PTP needs the PF, not a VF (dvled-toolkit known issue #4).
 
 ### Several receivers, several monitors
@@ -144,6 +145,8 @@ Single-session dvledrx opens a normal window and the window manager may stack al
 | dvledrx `Cannot open X11 display` after re-login | `XAUTH_FILE` cookie changed | `docker compose up -d --force-recreate dvledrx` |
 | Long-running container behaves like an old build | Container still on the previous image | `docker compose up -d --no-build --force-recreate <service>` |
 | `MIT-SHM unavailable ... falling back to XPutImage` | Container not in host IPC namespace | Keep `ipc: host` on X11 services |
+| `Illegal instruction` (SIGILL) on another host | DPDK/MTL in the image were built with `-march=native` on a newer CPU | Rebuild the images on the oldest CPU generation in the deployment |
+| dvledtx `video source file not found` with a relative `tx_url` | Working dir is not the media dir (plain `docker run`) | Use Compose, or `docker run -w <MEDIA_DIR>` |
 
 ## Agent Notes
 

@@ -16,7 +16,7 @@ FROM mtl-builder AS ffmpeg-builder
 
 ARG MTL_REPO=/opt/intel/mtl
 ARG FFMPEG_VER=7.0
-ARG OPENH264_VER=openh264v2.4.0
+ARG OPENH264_VER=v2.7.0
 
 ENV PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/lib/x86_64-linux-gnu/pkgconfig
 
@@ -64,17 +64,15 @@ RUN apt-get update && \
         ca-certificates libnuma1 libjson-c5 libpcap0.8t64 libsdl2-2.0-0 libsdl2-ttf-2.0-0 \
         libssl3t64 zlib1g libelf1t64 libcap-ng0 libatomic1 \
         libxcb1 libxcb-shm0 libxcb-xfixes0 libxcb-shape0 libxv1 libsndio7.0 \
-        libibverbs1 ibverbs-providers pciutils iproute2 \
+        libibverbs1 ibverbs-providers pciutils iproute2 procps \
         libva2 libva-drm2 libva-x11-2 && \
     rm -rf /var/lib/apt/lists/*
 
+# Includes libbpf/libxdp: MTL's mtl_build_ebpf_xdp.sh installs them under /usr/local.
 COPY --from=ffmpeg-builder /usr/local /usr/local
-# MTL's build_ebpf_xdp.sh installs libbpf with its default LIBDIR=/usr/lib64.
-COPY --from=ffmpeg-builder /usr/lib64 /usr/lib64
 
-RUN echo /usr/lib64 > /etc/ld.so.conf.d/zz-lib64.conf && \
-    ldconfig && \
-    missing=$(find /usr/local/bin /usr/local/lib /usr/lib64 -type f \
+RUN ldconfig && \
+    missing=$(find /usr/local/bin /usr/local/lib -type f \
         \( -name ffmpeg -o -name 'lib*.so*' \) -print0 \
         | xargs -0 ldd 2>/dev/null | grep 'not found' | sort -u || true) && \
     if [ -n "${missing}" ]; then echo "${missing}"; exit 1; fi && \
