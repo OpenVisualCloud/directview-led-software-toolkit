@@ -1,6 +1,6 @@
 ---
 name: dvled-toolkit
-description: 'Build, configure, run, test, fuzz and debug the Direct View LED toolkit (dvledtx ST 2110-20 transmitter, dvledrx X11 receiver). Use when: editing dvledtx/dvledrx C sources; writing or validating TX/RX JSON configs; meson/ninja build or enable_mtl_tx option; running cmocka unit tests or coverage; fuzzing config_reader; hugepages, DPDK/VFIO NIC binding with mtl_nicctl.sh; PTP vs no-PTP pacing; MTL init failures; av_write_frame ret=-5, video_trs_burst_fail, st20_tx_queue_fatal_error, unrecoverable_error; E610/ixgbe link reset; RX flicker, no frames, multicast/IGMP; MTL source lookup and MTL change policy; screen capture / x11grab; VA-API hwaccel; pixel formats (gbrp12le, yuv422p10le, ...).'
+description: 'Build, configure, run, test, fuzz and debug the Direct View LED toolkit (dvledtx ST 2110-20 transmitter, dvledrx X11 receiver). Use when: editing dvledtx/dvledrx C sources; writing or validating TX/RX JSON configs; meson/ninja build or enable_mtl_tx option; running cmocka unit tests or coverage; fuzzing config_reader; hugepages, DPDK/VFIO NIC binding with mtl_nicctl.sh; PTP vs no-PTP pacing; MTL init failures; av_write_frame ret=-5, video_trs_burst_fail, st20_tx_queue_fatal_error, unrecoverable_error; RX flicker, no frames, multicast/IGMP; MTL source lookup and MTL change policy; screen capture / x11grab; VA-API hwaccel; pixel formats (gbrp12le, yuv422p10le, ...).'
 argument-hint: 'Task, e.g. "add a config field", "run tests", "why does MTL init fail"'
 ---
 
@@ -56,12 +56,11 @@ Both apps are thin layers over the Media Transport Library (MTL). Most runtime b
 | Build / run setup | `doc/getting_started/build.md`, `doc/getting_started/run.md` |
 
 4. **Do not change MTL files.** Fix or work around the issue in this order, and stop at the first that works:
-   1. config or environment (hugepages, binding, link reset, switch settings);
+   1. config or environment (hugepages, binding, switch settings);
    2. dvledtx/dvledrx code, using only the public MTL API and plugin AVOptions;
    3. a different MTL commit or build flag, as advice to the user;
    4. only as a last resort, an MTL source change: present the diff and the reason, and **wait for explicit user approval** before editing.
    - Never edit, rebuild or install MTL (or DPDK) silently. Before finishing, confirm `git -C ../Media-Transport-Library status --short` shows only approved changes.
-   - No MTL change is approved. The `mt_dev.c` ixgbe timesync patch for E610 PTP (known issue #19) applies only to the old pin `7bee242`; the current pin already contains an upstream fix.
    - Prefer reporting MTL bugs upstream (OpenVisualCloud/Media-Transport-Library) over carrying local patches.
 
 ## Build
@@ -102,13 +101,13 @@ Config parsers are the main attack surface. Harnesses exist per app:
 
 1. VFIO + IOMMU enabled (`intel_iommu=on iommu=pt`), user in `vfio` group, `/dev/vfio/*` owned by group `vfio`, and locked memory unlimited (`ulimit -l` → `unlimited`) — see README "IOMMU / VFIO Kernel Parameters", "VFIO Group Setup" and "Locked-Memory Limit (Non-Root Run)". With these, the apps run as a normal user.
 2. Hugepages: `sudo sysctl -w vm.nr_hugepages=2048` (4096 for multi-session/4K); verify `grep HugePages_ /proc/meminfo`.
-3. Bind NIC to PMD using MTL's script: `sudo <MTL>/script/mtl_nicctl.sh bind_pmd <BDF>`; check `readlink /sys/bus/pci/devices/<BDF>/driver` → `vfio-pci`. On E610/ixgbe, do `bind_kernel`, `sleep 3`, then `bind_pmd` before **every** run, or the second run hangs (known issue #1). Hugepages and binding are lost on reboot.
+3. Bind NIC to PMD using MTL's script: `sudo <MTL>/script/mtl_nicctl.sh bind_pmd <BDF>`; check `readlink /sys/bus/pci/devices/<BDF>/driver` → `vfio-pci`. Hugepages and binding are lost on reboot.
 4. Run as the normal user (preferred: logs stay user-owned and dvledrx reaches the X session without extra setup):
    ```bash
    ./build/dvledtx/dvledtx --config dvledtx/config/tx_fullhd_single_session.json [-t 60]
    ./build/dvledrx/dvledrx --config dvledrx/config/rx_fullhd_1session.json [-t 60]
    ```
-   Use `sudo` only when step 1 is not in place (`Permission denied` on `/dev/vfio`, or `EAL: Cannot set up DMA remapping, error 12`); dvledrx under sudo then needs `DISPLAY`/`XAUTHORITY` (known issue #9).
+   Use `sudo` only when step 1 is not in place (`Permission denied` on `/dev/vfio`, or `EAL: Cannot set up DMA remapping, error 12`); dvledrx under sudo then needs `DISPLAY`/`XAUTHORITY` (known issue #8).
    dvledrx on a **VF** sets the parent PF to promisc and the VF to trust on / spoofchk off with `ip link`, which needs root (CAP_NET_ADMIN). As a normal user it only logs `VF setup: ... failed (need root/CAP_NET_ADMIN?)`; apply those settings on the host first (`sudo ip link set <pf> promisc on`, `sudo ip link set <pf> vf <n> trust on spoofchk off`).
 5. Force stop: `pkill -9 -f dvledtx` (add `sudo` if it was started with sudo).
 
@@ -147,7 +146,7 @@ Rules to preserve:
 | RX flickers / tears | Two TX on the same `dip:udp_port` (check other hosts) |
 | `av_write_frame failed (ret=-5)`, `fps 0` | Symptom only; find the first `video_trs_burst_fail` / `unrecoverable_error` above it |
 
-**Before diagnosing any hardware run, read [known issues](./references/known-issues.md).** It covers the E610 TX hang and link reset, PTP on ixgbe, VF vs PF, reboot recovery, 12-bit plugin rebuilds, hidden CI link errors, dvledrx under sudo, RX flicker from duplicate `dip:udp_port`, stale frames, IGMP snooping, E610 pacing limits, and TX/RX format mismatch.
+**Before diagnosing any hardware run, read [known issues](./references/known-issues.md).** It covers reboot recovery, VFIO permissions, PTP on a VF vs PF, 12-bit plugin rebuilds, hidden CI link errors, dvledrx under sudo, RX flicker from duplicate `dip:udp_port`, stale frames, IGMP snooping, E610 pacing limits, and TX/RX format mismatch.
 
 Agent notes:
 - Setup steps (`mtl_nicctl.sh`, `sysctl`, `ip link`) need `sudo`; app runs need it only when the non-root prerequisites (Run on Hardware, step 1) are missing. When a password is required, hand the exact command to the user instead of retrying or piping a password.

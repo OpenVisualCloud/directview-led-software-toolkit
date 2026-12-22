@@ -109,7 +109,7 @@ docker exec mtl-ffmpeg pkill -INT ffmpeg
 - **One process per PCI function.** A second container on the same BDF fails with `Cannot open /dev/vfio/N: Device or resource busy`. More containers need more ports or SR-IOV VFs.
 - **Run `mtl-manager`.** Containers have separate IPC namespaces, so without it every instance picks the same busy-poll lcore. Check `docker logs mtl-manager` for `Added lcore N` per instance.
 - **Several instances of one service:** `docker compose run -d --name <name> <service> --config /opt/dvled/<app>/config/<file>`. `container_name` is ignored by `run`; `--no-build` exists only for `up`.
-- **Unique streams:** every TX session needs a unique `dip:udp_port` on the network (see dvled-toolkit known issue #12).
+- **Unique streams:** every TX session needs a unique `dip:udp_port` on the network (see dvled-toolkit known issue #11).
 - **CPU:** each instance busy-polls one lcore. On hybrid/HT CPUs, MtlManager may hand out HT siblings (e.g. lcores 2 and 3), which can cause occasional `incomplete frames`.
 
 ### SR-IOV VFs (E610 / ixgbe)
@@ -125,7 +125,7 @@ sudo sh -c 'ip link set <pf_if> promisc on; for vf in 0 1; do ip link set <pf_if
 - `/dev/vfio` devices are resolved at container creation: **recreate** containers after creating VFs.
 - VFs, PF promisc and trust settings are lost on reboot.
 - Back to PF mode: `mtl_nicctl.sh disable_vf <PF>` then `mtl_nicctl.sh bind_pmd <PF>`.
-- PTP needs the PF, not a VF (dvled-toolkit known issue #4).
+- PTP needs the PF, not a VF (dvled-toolkit known issue #3).
 
 ### Several receivers, several monitors
 
@@ -139,8 +139,8 @@ Single-session dvledrx opens a normal window and the window manager may stack al
 | Build fails at the `ldd` check (`libX.so => not found`) | MTL builder has extra `-dev` packages, so FFmpeg/DPDK auto-enabled optional features | Add the runtime package to the runtime stage (e.g. `libsndio7.0` (not 7.1), `libxv1`, `libxcb-shape0`, `ibverbs-providers`); find names with `docker run --rm mtl:ubuntu24-builder dpkg -S <lib>` |
 | `/dev/vfio/N: Permission denied` in container | Container not in the host `vfio` group (`VFIO_GID` unset on a host whose vfio GID is not 1002) | Start with `VFIO_GID=$(getent group vfio \| cut -d: -f3)`; no rebuild needed |
 | `/dev/vfio/N: Device or resource busy` | Another process or container owns that BDF | One container per BDF; use VFs |
-| TX `video_trs_burst_fail`, `tx_queue_fatal_error`, ffmpeg `Error muxing a packet` at start | E610 TX queue left hung by an unclean exit | Stop with SIGINT; reset before retry: `echo 1 > /sys/bus/pci/devices/<BDF>/reset` (root), or dvled-toolkit known issue #1 |
-| RX `pkts 0` for ~15 s after start, then 30 fps | Switch IGMP snooping waits for the membership report | Expected; judge after 20 s. Persistent zero: dvled-toolkit known issue #14 |
+| TX `video_trs_burst_fail`, `tx_queue_fatal_error`, ffmpeg `Error muxing a packet` at start | E610 TX queue left hung by an unclean exit | Stop with SIGINT; reset before retry: `echo 1 > /sys/bus/pci/devices/<BDF>/reset` (root) |
+| RX `pkts 0` for ~15 s after start, then 30 fps | Switch IGMP snooping waits for the membership report | Expected; judge after 20 s. Persistent zero: dvled-toolkit known issue #13 |
 | Two receivers, one visible window | Window manager stacked both windows on one monitor | `per_output` + `output` per receiver (see above) |
 | dvledrx `Cannot open X11 display` after re-login | `XAUTH_FILE` cookie changed | `docker compose up -d --force-recreate dvledrx` |
 | Long-running container behaves like an old build | Container still on the previous image | `docker compose up -d --no-build --force-recreate <service>` |
