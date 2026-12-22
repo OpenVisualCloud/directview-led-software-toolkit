@@ -1,0 +1,6 @@
+# Build context for docker/mtl-ffmpeg.dockerfile is the repo root; only send what it COPYs.
+*
+!meson.build
+!meson_options.txt
+!dvledtx/
+!dvledrx/

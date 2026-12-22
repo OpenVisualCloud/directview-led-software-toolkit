@@ -17,7 +17,7 @@ rx_test_c_args = [
   '-O3',
   '-I/usr/local/include/mtl',
 ]
-foreach arg : ['-march=native', '-funroll-loops']
+foreach arg : ['-march=' + get_option('march'), '-funroll-loops']
   if rx_test_cc.has_argument(arg)
     rx_test_c_args += [arg]
   endif

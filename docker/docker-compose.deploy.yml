@@ -1,0 +1,20 @@
+#
+# BSD 3-Clause License
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# For hosts that only load prebuilt images (docker save | docker load) and have no
+# source tree: drops the build sections so "docker compose run" never tries to build.
+#   docker compose -f docker-compose.yml -f docker-compose.deploy.yml run -d --name <n> dvledtx --config ...
+
+services:
+  mtl-builder:
+    build: !reset null
+  mtl-dev:
+    build: !reset null
+  mtl-ffmpeg:
+    build: !reset null
+  dvledtx:
+    build: !reset null
+  dvledrx:
+    build: !reset null
