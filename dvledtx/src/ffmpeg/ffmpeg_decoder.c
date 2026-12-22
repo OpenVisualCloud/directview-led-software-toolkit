@@ -1001,11 +1001,19 @@ static int live_read_once(struct live_source* ls, int64_t timeout_us) {
   return 0;
 }
 
+/* Doubling backoff, capped at 10 s or the configured first delay if that is larger. */
+static int live_next_backoff_ms(int backoff_ms, int reconnect_ms) {
+  int max_ms = (reconnect_ms > LIVE_MAX_BACKOFF_MS) ? reconnect_ms : LIVE_MAX_BACKOFF_MS;
+  return (backoff_ms > max_ms / 2) ? max_ms : backoff_ms * 2;
+}
+
+static bool live_should_log_failure(int fails) {
+  return fails <= 3 || fails % LIVE_LOG_EVERY_N_FAILS == 0;
+}
+
 static void* live_capture_thread(void* arg) {
   struct live_source* ls = arg;
   const int64_t timeout_us = (int64_t)ls->app->rtsp_timeout_ms * 1000;
-  const int max_backoff_ms = (ls->app->rtsp_reconnect_ms > LIVE_MAX_BACKOFF_MS)
-                             ? ls->app->rtsp_reconnect_ms : LIVE_MAX_BACKOFF_MS;
   int backoff_ms = ls->app->rtsp_reconnect_ms;
   int fails = 0;
   char err[256];
@@ -1015,11 +1023,11 @@ static void* live_capture_thread(void* arg) {
       if (live_open_input(ls, err, sizeof(err)) < 0) {
         if (live_should_stop(ls)) break;
         fails++;
-        if (fails <= 3 || fails % LIVE_LOG_EVERY_N_FAILS == 0)
+        if (live_should_log_failure(fails))
           LOG_WARN("%s: stream unavailable (%s), attempt %d, retrying in %d ms",
                    ls->log_prefix, err, fails, backoff_ms);
         live_sleep_ms(ls, backoff_ms);
-        backoff_ms = (backoff_ms > max_backoff_ms / 2) ? max_backoff_ms : backoff_ms * 2;
+        backoff_ms = live_next_backoff_ms(backoff_ms, ls->app->rtsp_reconnect_ms);
         continue;
       }
       if (fails > 3)

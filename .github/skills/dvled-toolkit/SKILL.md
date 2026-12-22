@@ -86,8 +86,8 @@ meson test -C build-tests <name> --print-errorlogs   # single test after a test.
 
 - Frameworks: dvledtx uses **cmocka**; dvledrx does **not** link cmocka and uses its own `CHECK*` / `RUN_TEST` macros from [dvledrx/tests/test_common.h](../../../dvledrx/tests/test_common.h). Definitions in [dvledtx/tests/meson.build](../../../dvledtx/tests/meson.build) and [dvledrx/tests/meson.build](../../../dvledrx/tests/meson.build).
 - No NIC/hugepages needed: TX tests mock MTL/FFmpeg via `-Wl,--wrap=` and `*_mock.c` / `*_stub.c`; RX tests link [dvledrx/tests/fake_mtl.c](../../../dvledrx/tests/fake_mtl.c).
-- `test_main` `#include`s `main.c` directly to test CLI parsing.
-- X11 tests self-skip without a display. Screen-capture success tests need `DVLED_TEST_DISPLAY="<display>+x,y"` (auto-detected by `test.sh` via `xdpyinfo` on `$DISPLAY`, `:99`, `:0`).
+- `test_main` `#include`s `main.c` directly to test CLI parsing; `test_ffmpeg_live` `#include`s `ffmpeg_decoder.c` to test the static RTSP `live_*` helpers.
+- X11 tests self-skip without a display. Screen-capture success tests need `DVLED_TEST_DISPLAY="<display>+x,y"` (auto-detected by `test.sh` via `xdpyinfo` on `$DISPLAY`, `:99`, `:0`). The RTSP real-stream test needs `DVLED_TEST_RTSP_URL=rtsp://...`; other RTSP tests use loopback sockets and a generated clip.
 - Coverage excludes `main.c`. Add/extend a test for every behaviour change, in the framework of the app you change (cmocka for TX, `CHECK`/`RUN_TEST` for RX).
 
 ## Fuzz

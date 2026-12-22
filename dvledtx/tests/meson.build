@@ -125,6 +125,18 @@ tx_test_ffmpeg_watchdog = executable('test_ffmpeg_watchdog',
 )
 test('ffmpeg_watchdog', tx_test_ffmpeg_watchdog)
 
+# ffmpeg_decoder.c is included directly in the test file to expose the static live_* helpers.
+tx_test_ffmpeg_live = executable('test_ffmpeg_live',
+  sources: ['test_ffmpeg_live.c', '../src/ffmpeg/ffmpeg_frame_handler.c',
+            '../src/util/logger.c'],
+  include_directories: tx_test_inc,
+  dependencies: tx_test_deps,
+  c_args: tx_test_c_args,
+  install: false,
+  build_by_default: false
+)
+test('ffmpeg_live', tx_test_ffmpeg_live, timeout: 60)
+
 if mtl_dep.found()
   tx_test_mtl = executable('test_mtl_tx',
     sources: ['test_mtl_tx.c', '../src/mtl/mtl_tx.c', '../src/util/logger.c'],

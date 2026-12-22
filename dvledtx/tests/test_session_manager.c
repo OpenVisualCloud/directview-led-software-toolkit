@@ -446,6 +446,82 @@ static void test_init_single_session_screen_capture_loads_source(void **state)
  * session_manager_init — open_ffmpeg_tx failure
  * ========================================================================== */
 
+/* ==========================================================================
+ * session_manager_init — RTSP input
+ * ========================================================================== */
+
+static void test_init_3sessions_rtsp_uses_shared_decoder(void **state)
+{
+    (void)state;
+    struct dvledtx_context* app = &g_fx.app;
+    session_manager_t* mgr = &g_fx.mgr;
+    fill_app(app, 3, "rtsp://10.0.0.5/live");
+    app->use_rtsp = true;
+
+    assert_int_equal(session_manager_init(mgr, app), 0);
+
+    assert_non_null(mgr->shared_dec);
+    assert_int_equal(mock_open_shared_ffmpeg_calls, 1);
+    assert_int_equal(mock_load_video_source_calls, 0);
+    for (int i = 0; i < 3; i++)
+        assert_ptr_equal(mgr->st20p_sessions[i].shared_dec, mgr->shared_dec);
+}
+
+/* A camera path ending in .yuv must not be mistaken for a raw YUV file. */
+static void test_init_3sessions_rtsp_yuv_suffix_still_shared(void **state)
+{
+    (void)state;
+    struct dvledtx_context* app = &g_fx.app;
+    session_manager_t* mgr = &g_fx.mgr;
+    fill_app(app, 3, "rtsp://10.0.0.5/cam.yuv");
+    app->use_rtsp = true;
+
+    assert_int_equal(session_manager_init(mgr, app), 0);
+
+    assert_non_null(mgr->shared_dec);
+    assert_int_equal(mock_open_shared_ffmpeg_calls, 1);
+}
+
+static void test_init_single_session_rtsp_loads_source(void **state)
+{
+    (void)state;
+    struct dvledtx_context* app = &g_fx.app;
+    session_manager_t* mgr = &g_fx.mgr;
+    fill_app(app, 1, "rtsp://10.0.0.5/live");
+    app->use_rtsp = true;
+
+    assert_int_equal(session_manager_init(mgr, app), 0);
+
+    assert_null(mgr->shared_dec);
+    assert_int_equal(mock_open_shared_ffmpeg_calls, 0);
+    assert_int_equal(mock_load_video_source_calls, 1);
+}
+
+static void test_init_fails_when_rtsp_shared_source_fails(void **state)
+{
+    (void)state;
+    struct dvledtx_context* app = &g_fx.app;
+    session_manager_t* mgr = &g_fx.mgr;
+    fill_app(app, 2, "rtsp://10.0.0.5/live");
+    app->use_rtsp = true;
+    mock_open_shared_ffmpeg_ret = -1;
+
+    assert_int_equal(session_manager_init(mgr, app), -1);
+    assert_null(mgr->shared_dec);
+}
+
+static void test_init_fails_when_rtsp_session_source_fails(void **state)
+{
+    (void)state;
+    struct dvledtx_context* app = &g_fx.app;
+    session_manager_t* mgr = &g_fx.mgr;
+    fill_app(app, 1, "rtsp://10.0.0.5/live");
+    app->use_rtsp = true;
+    mock_load_video_source_ret = -1;
+
+    assert_int_equal(session_manager_init(mgr, app), -1);
+}
+
 static void test_init_fails_when_open_output_fails(void **state)
 {
     (void)state;
@@ -938,6 +1014,11 @@ int main(void)
         fx_test(test_init_3sessions_raw_yuv_no_shared_decoder),
         fx_test(test_init_3sessions_screen_capture_uses_shared_decoder),
         fx_test(test_init_single_session_screen_capture_loads_source),
+        fx_test(test_init_3sessions_rtsp_uses_shared_decoder),
+        fx_test(test_init_3sessions_rtsp_yuv_suffix_still_shared),
+        fx_test(test_init_single_session_rtsp_loads_source),
+        fx_test(test_init_fails_when_rtsp_shared_source_fails),
+        fx_test(test_init_fails_when_rtsp_session_source_fails),
         fx_test(test_init_fails_when_open_output_fails),
         fx_test(test_init_fails_when_open_shared_ffmpeg_fails),
         fx_test(test_init_zero_sessions),
