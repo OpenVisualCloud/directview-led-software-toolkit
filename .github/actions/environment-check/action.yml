@@ -287,7 +287,7 @@ runs:
         cd "$HOME"
         git clone https://github.com/cisco/openh264.git
         cd openh264
-        git checkout openh264v2.4.0
+        git checkout v2.7.0
         make -j "$(nproc)"
         make install DESTDIR="$RUNNER_TEMP/dvledtx-deps"
         sudo make install
