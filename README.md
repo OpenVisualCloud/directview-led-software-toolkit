@@ -4,7 +4,7 @@
 [![CI](https://github.com/OpenVisualCloud/directview-led-software-toolkit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/OpenVisualCloud/directview-led-software-toolkit/actions/workflows/ci.yml)
 <a href="https://scan.coverity.com/projects/openvisualcloud-directview-led-software-toolkit"><img alt="Coverity Scan Build Status" src="https://scan.coverity.com/projects/33108/badge.svg"/></a>
 [![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%20|%2024.04-orange.svg)](https://releases.ubuntu.com/jammy/)
-[![MTL](https://img.shields.io/badge/MTL-v26.01+-green.svg)](https://github.com/OpenVisualCloud/Media-Transport-Library)
+[![MTL](https://img.shields.io/badge/MTL-v26.09+-green.svg)](https://github.com/OpenVisualCloud/Media-Transport-Library)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/OpenVisualCloud/directview-led-software-toolkit/badge)](https://securityscorecards.dev/viewer/?uri=github.com/OpenVisualCloud/directview-led-software-toolkit)
 
 ## Table of Contents
@@ -23,6 +23,7 @@
 - [Dependencies for dvledrx (RX)](#dependencies-for-dvledrx-rx)
 - [Verify the Installation](#verify-the-installation)
 - [Build](#build)
+- [Containers (Docker)](#containers-docker)
 - [Host Setup](#host-setup)
   - [IOMMU / VFIO Kernel Parameters (GRUB)](#iommu--vfio-kernel-parameters-grub)
   - [VFIO Group Setup](#vfio-group-setup)
@@ -104,6 +105,7 @@ validation checklist.
 | RX dependencies | [Dependencies for dvledrx (RX)](#dependencies-for-dvledrx-rx) |
 | Verify the installation | [Verify the Installation](#verify-the-installation) |
 | Build both applications | [Build](#build) |
+| Build and run in containers | [Containers (Docker)](#containers-docker) |
 | Host setup (TX and RX) | [Host Setup](#host-setup) |
 | Run (TX and RX) | [Run](#run) |
 | Transmitter: JSON configuration, formats, scaling, PTP, VA-API decode, screen capture, logging | [dvledtx/README.md](dvledtx/README.md) |
@@ -127,8 +129,8 @@ TX and RX host by following MTL's own guides at the pinned commit.
 
 | Dependency | Version | Source |
 |------------|---------|--------|
-| Media Transport Library | MTL 26.01+, commit [`7bee2423`](https://github.com/OpenVisualCloud/Media-Transport-Library/tree/7bee24231c864d12da6db2c2ffbfd3986717af5a) (`26.01.0.DEV`) | [MTL build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md) |
-| DPDK | 26.03 (`DPDK_VER`) with the MTL patches | [`versions.env`](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/versions.env) at the pinned commit |
+| Media Transport Library | MTL 26.09+, commit [`4382abd7`](https://github.com/OpenVisualCloud/Media-Transport-Library/tree/4382abd744105ad6d5a312b76e1f156c44828fce) (`26.09.0.DEV`) | [MTL build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md) |
+| DPDK | 26.07 (`DPDK_VER`) with the MTL patches | [`versions.env`](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/versions.env) at the pinned commit |
 
 These are the versions CI builds against. Supported OS: Ubuntu
 [22.04](https://releases.ubuntu.com/jammy/) and [24.04](https://releases.ubuntu.com/noble/) LTS.
@@ -138,20 +140,28 @@ Clone MTL at the pinned commit:
 ```bash
 git clone https://github.com/OpenVisualCloud/Media-Transport-Library.git
 cd Media-Transport-Library
-git checkout 7bee24231c864d12da6db2c2ffbfd3986717af5a
+git checkout 4382abd744105ad6d5a312b76e1f156c44828fce
 export mtl_source_code=${PWD}
 cd ..
 ```
 
 Then follow the MTL build guide at that commit:
 
-- [Install the build dependencies](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md#111-ubuntudebian)
-- [Build and install DPDK](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md#2-dpdk-build-and-install)
-- [Build and install MTL](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md#3-build-media-transport-library-and-app)
+- [Install the build packages](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md#2-install-the-build-packages)
+- [Build and install DPDK](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md#3-build-and-install-dpdk)
+- [Build and install MTL](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md#4-build-and-install-mtl-and-the-sample-applications)
 
-> **DPDK version:** use the `DPDK_VER` from `versions.env` (26.03) and the matching
-> `${mtl_source_code}/patches/dpdk/26.03/` patches. The example commands in the guide at this
-> commit still show 25.11.
+In short, from `${mtl_source_code}`:
+
+```bash
+./script/mtl_install_dependencies.sh   # build packages (Ubuntu)
+./script/mtl_build_dpdk.sh             # DPDK_VER of versions.env (26.07) + patches/dpdk/26.07, installs to /usr/local
+./build.sh && sudo ldconfig            # MTL, MtlManager, RxTxApp
+```
+
+> **Upgrading from an older pin:** rebuild in this order: DPDK, MTL, FFmpeg with the MTL plugin,
+> then this toolkit. FFmpeg compiles the plugin sources into `libavdevice`, so it must be rebuilt
+> from the same MTL commit.
 
 ## Dependencies for dvledtx (TX)
 
@@ -179,9 +189,12 @@ sudo apt-get install -y libva-dev vainfo intel-media-va-driver-non-free
 ### FFmpeg with the MTL Plugin
 
 Follow the
-[MTL FFmpeg plugin build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/ecosystem/ffmpeg_plugin/README.md#1-build)
-at the pinned commit. It builds FFmpeg 7.0 (`FFMPEG_VERSION` in
-[`versions.env`](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/versions.env)).
+[MTL FFmpeg plugin build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/ecosystem/ffmpeg_plugin/README.md#1-build)
+at the pinned commit (`./script/mtl_build_ffmpeg_plugin.sh` does the whole build). It builds
+FFmpeg 7.0 (`FFMPEG_VERSION`) and openh264 2.7.0 (`OPENH264_VER`) from
+[`versions.env`](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/versions.env).
+If an older openh264 is already installed, build 2.7.0 first: the script only builds openh264
+when none is installed.
 
 - **12-bit formats** (`yuv422p12le`, `yuv444p12le`, `gbrp12le`) need MTL **and** FFmpeg built from
   the same pinned commit. The plugin sources are compiled into FFmpeg's `libavdevice`, so
@@ -218,8 +231,8 @@ dvledrx also uses `libjson-c-dev`, which is already installed with the MTL prere
 
 ```bash
 # Common: MTL and DPDK
-pkg-config --modversion libdpdk          # expected: 26.03.x
-pkg-config --modversion mtl              # expected: 26.01.0.DEV
+pkg-config --modversion libdpdk          # expected: 26.07.x
+pkg-config --modversion mtl              # expected: 26.09.0.DEV
 ls /usr/local/include/mtl/mtl_api.h      # MTL headers present
 ldconfig -p | grep libmtl                # libmtl.so => /usr/local/lib/x86_64-linux-gnu/libmtl.so
 
@@ -250,12 +263,12 @@ The script wipes and recreates `build/`, then produces:
 | Transmitter | `build/dvledtx/dvledtx` |
 | Receiver | `build/dvledrx/dvledrx` |
 
-Extra Meson options are passed straight through. The only project option selects the dvledtx TX
-path (it does not affect dvledrx):
+Extra Meson options are passed straight through. Project options:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `enable_mtl_tx` | `false` | `false`: transmit through FFmpeg's `mtl_st20p` muxer. `true`: transmit with MTL's pipeline API (`st20p_tx_*`) directly. |
+| `enable_mtl_tx` | `false` | dvledtx TX path. `false`: transmit through FFmpeg's `mtl_st20p` muxer. `true`: transmit with MTL's pipeline API (`st20p_tx_*`) directly. |
+| `march` | `native` | dvledrx CPU target (`-march`). Use a portable baseline such as `x86-64-v3` when the binary runs on hosts other than the build host. |
 
 ```bash
 bash scripts/build.sh -Denable_mtl_tx=true
@@ -264,9 +277,47 @@ bash scripts/build.sh -Denable_mtl_tx=true
 Manual equivalent:
 
 ```bash
-meson setup build [-Denable_mtl_tx=true]
+meson setup build [-Denable_mtl_tx=true] [-Dmarch=x86-64-v3]
 ninja -C build
 ```
+
+## Containers (Docker)
+
+[`docker/`](docker/) builds MTL, DPDK, FFmpeg with the MTL plugin, dvledtx and dvledrx into images
+and runs them with Docker Compose (v2.17 or later). The host still provides IOMMU, hugepages and the
+NIC ports or VFs bound to `vfio-pci` (see [Host Setup](#host-setup)).
+
+```bash
+# MTL at the pinned commit, in the repository root (ignored by git)
+git clone https://github.com/OpenVisualCloud/Media-Transport-Library.git
+git -C Media-Transport-Library checkout 4382abd744105ad6d5a312b76e1f156c44828fce
+
+cd docker
+docker compose build
+docker compose up -d --no-build mtl-manager       # shares lcores between MTL containers
+TX_CONFIG_DIR=/path/cfg TX_CONFIG=tx.json MEDIA_DIR=/path/media docker compose up -d --no-build dvledtx
+RX_CONFIG_DIR=/path/cfg RX_CONFIG=rx.json docker compose up -d --no-build dvledrx
+docker compose stop dvledtx dvledrx               # SIGINT, clean MTL shutdown
+```
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `TX_CONFIG` / `RX_CONFIG` | `tx_1session_12bit.json` / `rx_fullhd_1session.json` | Config file name |
+| `TX_CONFIG_DIR` / `RX_CONFIG_DIR` | `../dvledtx/config` / `../dvledrx/config` | Host directory mounted read-only as the config directory |
+| `MEDIA_DIR` | `/tmp` | Media directory, mounted read-only at the same path and used as the dvledtx working directory: absolute `tx_url` paths work unchanged, relative ones resolve against it |
+| `DVLED_DISPLAY` / `XAUTH_FILE` | `:0` / `/run/user/1000/gdm/Xauthority` | X display and cookie of the desktop session |
+| `VFIO_GID` / `RENDER_GID` | `1002` / `992` | Host `vfio` and `render` group IDs (`getent group vfio`) |
+| `MARCH` | `x86-64-v3` | dvledrx CPU target at build time |
+
+- Use console logging in container configs (omit `log_file`), so the output goes to
+  `docker logs`.
+- One container per PCI function: give each container its own port or VF.
+- **CPU portability:** dvledrx in the image targets `x86-64-v3` (AVX2), which every supported CPU
+  has. DPDK and MTL in the image are built by MTL's own Dockerfile with `-march=native` of the
+  build host, so build the images on a CPU no newer than the oldest host that runs them (for
+  example a 12th Gen Core), or run them only on hosts of the build host's CPU generation.
+- With plain `docker run` instead of Compose, pass the media directory as the working directory
+  (`-w`) when `tx_url` is relative.
 
 ## Host Setup
 
@@ -314,8 +365,8 @@ id -nG $USER                  # verify
 
 Follow the MTL run guide for the pinned commit:
 
-- [DPDK PMD setup](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/run.md#3-dpdk-pmd-setup) — bind the NIC (or create and bind VFs) to `vfio-pci`.
-- [Hugepage setup](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/run.md#4-setup-hugepage).
+- [Bind the NIC ports to DPDK](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/run.md#4-bind-the-nic-ports-to-dpdk) — bind the NIC (or create and bind VFs) to `vfio-pci`.
+- [Set up hugepages](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/run.md#5-set-up-hugepages).
 
 Quick reference:
 
@@ -324,13 +375,13 @@ Quick reference:
 lspci | grep Ethernet
 
 # Either bind a PF to vfio-pci (TX or RX)
-sudo ${mtl_source_code}/script/nicctl.sh bind_pmd 0000:06:00.0
+sudo ${mtl_source_code}/script/mtl_nicctl.sh bind_pmd 0000:06:00.0
 
 # Or use VFs:
 #   TX host: plain VFs are enough
-sudo ${mtl_source_code}/script/nicctl.sh create_vf 0000:06:00.0
+sudo ${mtl_source_code}/script/mtl_nicctl.sh create_vf 0000:06:00.0
 #   RX host: trusted VFs plus a promiscuous PF (see dvledrx/README.md, Virtual Functions)
-sudo ${mtl_source_code}/script/nicctl.sh create_tvf 0000:06:00.0 <num_vfs>
+sudo ${mtl_source_code}/script/mtl_nicctl.sh create_tvf 0000:06:00.0 <num_vfs>
 sudo ip link set <pf_iface> promisc on
 
 dpdk-devbind.py --status       # target NIC/VFs should show drv=vfio-pci
@@ -354,7 +405,7 @@ EAL: Cannot set up DMA remapping, error 12 (Cannot allocate memory)
 ```
 
 Raise the limit as described in the
-[MTL run guide: notes for non-root run](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/run.md#821-rlimit_memlock),
+[MTL troubleshooting: RLIMIT_MEMLOCK](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/troubleshooting.md#35-dma-remapping-fails-for-a-user-that-is-not-root-rlimit_memlock),
 for example by adding these lines to `/etc/security/limits.conf` and rebooting:
 
 ```text
@@ -469,7 +520,7 @@ and [dvledrx/README.md](dvledrx/README.md#troubleshooting). Common issues:
      [Verify the Installation](#verify-the-installation).
    - Verify the NIC is bound to VFIO:
      ```bash
-     sudo ${mtl_source_code}/script/nicctl.sh list all
+     sudo ${mtl_source_code}/script/mtl_nicctl.sh list all
      # Or use dpdk-devbind.py:
      dpdk-devbind.py --status
      # The target NIC should show "drv=vfio-pci"
@@ -491,7 +542,7 @@ and [dvledrx/README.md](dvledrx/README.md#troubleshooting). Common issues:
 
 4. **`pip install` fails with `externally-managed-environment`** (Ubuntu 24.04, PEP 668)
    - See the note in the
-     [MTL build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/7bee24231c864d12da6db2c2ffbfd3986717af5a/doc/build.md#111-ubuntudebian),
+     [MTL build guide](https://github.com/OpenVisualCloud/Media-Transport-Library/blob/4382abd744105ad6d5a312b76e1f156c44828fce/doc/getting_started/build.md#debian),
      or install with `pip install --break-system-packages <package>`.
 
 5. **FFmpeg `./configure` fails with `nasm/yasm not found or too old`**

@@ -325,7 +325,7 @@ already **promiscuous**. Set this up during
 
 ```bash
 # Create trusted VFs, bind them to vfio-pci and bring the PF up
-sudo ${mtl_source_code}/script/nicctl.sh create_tvf <pf_bdf> <num_vfs>
+sudo ${mtl_source_code}/script/mtl_nicctl.sh create_tvf <pf_bdf> <num_vfs>
 # Put the parent PF into promiscuous mode (not done by create_tvf)
 sudo ip link set <pf_iface> promisc on
 ```
@@ -354,7 +354,7 @@ Common install/host issues (MTL init, hugepages, VFIO) are in the
 | `rv_slot_by_tmstamp` errors on every packet | `video.fps` does not match the sender's frame rate. |
 | `No active monitor matches HDMI-1 ...` | Output name is wrong or the monitor is off — check `xrandr --listmonitors`. |
 | `VF setup: ... failed (need root/CAP_NET_ADMIN?)` | Expected for a regular user. If nothing is received, do the [VF host setup](#virtual-functions-vfs). |
-| Receiver on a VF gets no video, or the kernel logs `Enabling VF promisc requires PF in promisc` | The VF is not trusted or the PF is not promiscuous. Run `sudo ${mtl_source_code}/script/nicctl.sh create_tvf <pf_bdf> <num_vfs>`, then `sudo ip link set <pf_iface> promisc on`. Both are lost at reboot or PF driver reload, so run them at every boot (startup script or systemd unit). See [Virtual Functions](#virtual-functions-vfs). |
+| Receiver on a VF gets no video, or the kernel logs `Enabling VF promisc requires PF in promisc` | The VF is not trusted or the PF is not promiscuous. Run `sudo ${mtl_source_code}/script/mtl_nicctl.sh create_tvf <pf_bdf> <num_vfs>`, then `sudo ip link set <pf_iface> promisc on`. Both are lost at reboot or PF driver reload, so run them at every boot (startup script or systemd unit). See [Virtual Functions](#virtual-functions-vfs). |
 | `EAL: ... DMA remapping failed, error 12 (Cannot allocate memory)` | The locked-memory limit is too low for a non-root run; see [Host Setup](../README.md#locked-memory-limit-non-root-run). |
 | `log_file '...' rejected: ... world-writable` | Use a private directory for the log file (not `/tmp`). |
 | `Config file ... is invalid` | The preceding log line names the field; see [Validation Rules](#validation-rules). |

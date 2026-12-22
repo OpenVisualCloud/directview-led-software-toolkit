@@ -1,6 +1,6 @@
 ---
 name: dvled-toolkit
-description: 'Build, configure, run, test, fuzz and debug the Direct View LED toolkit (dvledtx ST 2110-20 transmitter, dvledrx X11 receiver). Use when: editing dvledtx/dvledrx C sources; writing or validating TX/RX JSON configs; meson/ninja build or enable_mtl_tx option; running cmocka unit tests or coverage; fuzzing config_reader; hugepages, DPDK/VFIO NIC binding with nicctl.sh; PTP vs no-PTP pacing; MTL init failures; av_write_frame ret=-5, video_trs_burst_fail, st20_tx_queue_fatal_error, unrecoverable_error; E610/ixgbe link reset; RX flicker, no frames, multicast/IGMP; MTL source lookup and MTL change policy; screen capture / x11grab; VA-API hwaccel; pixel formats (gbrp12le, yuv422p10le, ...).'
+description: 'Build, configure, run, test, fuzz and debug the Direct View LED toolkit (dvledtx ST 2110-20 transmitter, dvledrx X11 receiver). Use when: editing dvledtx/dvledrx C sources; writing or validating TX/RX JSON configs; meson/ninja build or enable_mtl_tx option; running cmocka unit tests or coverage; fuzzing config_reader; hugepages, DPDK/VFIO NIC binding with mtl_nicctl.sh; PTP vs no-PTP pacing; MTL init failures; av_write_frame ret=-5, video_trs_burst_fail, st20_tx_queue_fatal_error, unrecoverable_error; RX flicker, no frames, multicast/IGMP; MTL source lookup and MTL change policy; screen capture / x11grab; VA-API hwaccel; pixel formats (gbrp12le, yuv422p10le, ...).'
 argument-hint: 'Task, e.g. "add a config field", "run tests", "why does MTL init fail"'
 ---
 
@@ -52,21 +52,20 @@ Both apps are thin layers over the Media Transport Library (MTL). Most runtime b
 | NIC driver table, timesync, pacing selection | `lib/src/dev/mt_dev.c` |
 | PTP client | `lib/src/mt_ptp.c` |
 | Multicast join / IGMP | `lib/src/mt_mcast.c` |
-| NIC binding, VFs | `script/nicctl.sh` |
-| Build / run setup | `doc/build.md`, `doc/run.md` |
+| NIC binding, VFs | `script/mtl_nicctl.sh` |
+| Build / run setup | `doc/getting_started/build.md`, `doc/getting_started/run.md` |
 
 4. **Do not change MTL files.** Fix or work around the issue in this order, and stop at the first that works:
-   1. config or environment (hugepages, binding, link reset, switch settings);
+   1. config or environment (hugepages, binding, switch settings);
    2. dvledtx/dvledrx code, using only the public MTL API and plugin AVOptions;
    3. a different MTL commit or build flag, as advice to the user;
    4. only as a last resort, an MTL source change: present the diff and the reason, and **wait for explicit user approval** before editing.
    - Never edit, rebuild or install MTL (or DPDK) silently. Before finishing, confirm `git -C ../Media-Transport-Library status --short` shows only approved changes.
-   - No MTL change is approved. The `mt_dev.c` ixgbe timesync patch for E610 PTP (known issue #19) is a proposal still under discussion; apply it only if the user explicitly asks.
    - Prefer reporting MTL bugs upstream (OpenVisualCloud/Media-Transport-Library) over carrying local patches.
 
 ## Build
 
-Requires FFmpeg libs, MTL at commit [`7bee242`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/7bee24231c864d12da6db2c2ffbfd3986717af5a) (`pkg-config --modversion mtl` → 26.01.0.DEV) and DPDK 26.03 with MTL patches installed system-wide; dvledrx also needs X11, Xext, Xrandr, json-c, zlib.
+Requires FFmpeg libs, MTL at commit [`4382abd`](https://github.com/OpenVisualCloud/Media-Transport-Library/commit/4382abd744105ad6d5a312b76e1f156c44828fce) (`pkg-config --modversion mtl` → 26.09.0.DEV) and DPDK 26.07 with MTL patches installed system-wide; dvledrx also needs X11, Xext, Xrandr, json-c, zlib.
 
 ```bash
 bash scripts/build.sh                       # default: FFmpeg mtl_st20p TX path
@@ -74,7 +73,7 @@ bash scripts/build.sh -Denable_mtl_tx=true  # direct MTL pipeline TX path
 ```
 
 - `build.sh` deletes and recreates `build/`, then checks `build/dvledtx/dvledtx` and `build/dvledrx/dvledrx` exist.
-- Only meson option: `enable_mtl_tx` (bool, default `false`) → adds `-DENABLE_MTL_TX`. Guard MTL-direct code with `#ifdef ENABLE_MTL_TX` and keep both paths compiling.
+- Meson options: `enable_mtl_tx` (bool, default `false`) → adds `-DENABLE_MTL_TX`. Guard MTL-direct code with `#ifdef ENABLE_MTL_TX` and keep both paths compiling. `march` (string, default `native`) → dvledrx `-march`; use a portable value (e.g. `x86-64-v3`) for binaries that run on other hosts.
 - Binaries are stripped (`-s`) and built with `_FORTIFY_SOURCE=2`; use a separate meson builddir without `-s` for gdb.
 
 ## Test
@@ -102,13 +101,13 @@ Config parsers are the main attack surface. Harnesses exist per app:
 
 1. VFIO + IOMMU enabled (`intel_iommu=on iommu=pt`), user in `vfio` group, `/dev/vfio/*` owned by group `vfio`, and locked memory unlimited (`ulimit -l` → `unlimited`) — see README "IOMMU / VFIO Kernel Parameters", "VFIO Group Setup" and "Locked-Memory Limit (Non-Root Run)". With these, the apps run as a normal user.
 2. Hugepages: `sudo sysctl -w vm.nr_hugepages=2048` (4096 for multi-session/4K); verify `grep HugePages_ /proc/meminfo`.
-3. Bind NIC to PMD using MTL's script: `sudo <MTL>/script/nicctl.sh bind_pmd <BDF>`; check `readlink /sys/bus/pci/devices/<BDF>/driver` → `vfio-pci`. On E610/ixgbe, do `bind_kernel`, `sleep 3`, then `bind_pmd` before **every** run, or the second run hangs (known issue #1). Hugepages and binding are lost on reboot.
+3. Bind NIC to PMD using MTL's script: `sudo <MTL>/script/mtl_nicctl.sh bind_pmd <BDF>`; check `readlink /sys/bus/pci/devices/<BDF>/driver` → `vfio-pci`. Hugepages and binding are lost on reboot.
 4. Run as the normal user (preferred: logs stay user-owned and dvledrx reaches the X session without extra setup):
    ```bash
    ./build/dvledtx/dvledtx --config dvledtx/config/tx_fullhd_single_session.json [-t 60]
    ./build/dvledrx/dvledrx --config dvledrx/config/rx_fullhd_1session.json [-t 60]
    ```
-   Use `sudo` only when step 1 is not in place (`Permission denied` on `/dev/vfio`, or `EAL: Cannot set up DMA remapping, error 12`); dvledrx under sudo then needs `DISPLAY`/`XAUTHORITY` (known issue #9).
+   Use `sudo` only when step 1 is not in place (`Permission denied` on `/dev/vfio`, or `EAL: Cannot set up DMA remapping, error 12`); dvledrx under sudo then needs `DISPLAY`/`XAUTHORITY` (known issue #8).
    dvledrx on a **VF** sets the parent PF to promisc and the VF to trust on / spoofchk off with `ip link`, which needs root (CAP_NET_ADMIN). As a normal user it only logs `VF setup: ... failed (need root/CAP_NET_ADMIN?)`; apply those settings on the host first (`sudo ip link set <pf> promisc on`, `sudo ip link set <pf> vf <n> trust on spoofchk off`).
 5. Force stop: `pkill -9 -f dvledtx` (add `sudo` if it was started with sudo).
 
@@ -147,10 +146,10 @@ Rules to preserve:
 | RX flickers / tears | Two TX on the same `dip:udp_port` (check other hosts) |
 | `av_write_frame failed (ret=-5)`, `fps 0` | Symptom only; find the first `video_trs_burst_fail` / `unrecoverable_error` above it |
 
-**Before diagnosing any hardware run, read [known issues](./references/known-issues.md).** It covers the E610 TX hang and link reset, PTP on ixgbe, VF vs PF, reboot recovery, 12-bit plugin rebuilds, hidden CI link errors, dvledrx under sudo, RX flicker from duplicate `dip:udp_port`, stale frames, IGMP snooping, E610 pacing limits, and TX/RX format mismatch.
+**Before diagnosing any hardware run, read [known issues](./references/known-issues.md).** It covers reboot recovery, VFIO permissions, PTP on a VF vs PF, 12-bit plugin rebuilds, hidden CI link errors, dvledrx under sudo, RX flicker from duplicate `dip:udp_port`, stale frames, IGMP snooping, E610 pacing limits, and TX/RX format mismatch.
 
 Agent notes:
-- Setup steps (`nicctl.sh`, `sysctl`, `ip link`) need `sudo`; app runs need it only when the non-root prerequisites (Run on Hardware, step 1) are missing. When a password is required, hand the exact command to the user instead of retrying or piping a password.
+- Setup steps (`mtl_nicctl.sh`, `sysctl`, `ip link`) need `sudo`; app runs need it only when the non-root prerequisites (Run on Hardware, step 1) are missing. When a password is required, hand the exact command to the user instead of retrying or piping a password.
 - Do not modify or rebuild MTL/DPDK unless the user asks (see **MTL: Always Use as Context, Do Not Modify**). Confirm which install is active first (`pkg-config --modversion mtl libdpdk`).
 
 ## Coding Conventions
