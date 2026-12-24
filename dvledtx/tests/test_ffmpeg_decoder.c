@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Pull in FFmpeg types before dvledtx_context.h which uses AVPixelFormat */
@@ -474,6 +475,143 @@ static void test_ffmpeg_decode_next_frame_null_ctx_returns_false(void **state)
 }
 
 /* ==========================================================================
+ * Live RTSP source
+ *
+ * Port 1 on loopback refuses connections, so these exercise the black start
+ * frame, the reconnect loop and a bounded shutdown without a real server.
+ * ========================================================================== */
+
+static void init_rtsp_app(struct dvledtx_context *app)
+{
+    memset(app, 0, sizeof(*app));
+    app->fmt               = AV_PIX_FMT_YUV422P10LE;
+    app->width             = 64;
+    app->height            = 16;
+    app->fps               = 30;
+    app->use_rtsp          = true;
+    app->rtsp_tcp          = true;
+    app->rtsp_timeout_ms   = 500;
+    app->rtsp_reconnect_ms = 100;
+    strncpy(app->tx_url, "rtsp://127.0.0.1:1/none", sizeof(app->tx_url) - 1);
+}
+
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void test_live_source_unreachable_sends_black_and_stops_fast(void **state)
+{
+    (void)state;
+    struct dvledtx_context app;
+    init_rtsp_app(&app);
+
+    AVFrame *frame = NULL;
+    struct live_source *ls = live_source_start(&app, "test", &frame);
+    assert_non_null(ls);
+    assert_non_null(frame);
+    assert_int_equal(frame->width, 64);
+    assert_int_equal(frame->height, 16);
+    assert_int_equal(frame->format, AV_PIX_FMT_YUV422P10LE);
+    /* 10-bit limited-range black */
+    assert_int_equal(((const uint16_t *)frame->data[0])[0], 64);
+
+    AVFrame *before = frame;
+    usleep(300 * 1000);  /* several failed reconnects */
+    assert_false(live_source_take(ls, &frame));
+    assert_ptr_equal(frame, before);
+
+    int64_t t0 = mono_ms();
+    live_source_stop(ls);
+    assert_true(mono_ms() - t0 < 1000);
+    av_frame_free(&frame);
+}
+
+static void test_load_video_source_rtsp_starts_live_source(void **state)
+{
+    (void)state;
+    struct dvledtx_context app;
+    init_rtsp_app(&app);
+
+    struct st20p_tx_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.app = &app;
+
+    assert_int_equal(load_video_source(&ctx, app.tx_url), 0);
+    assert_non_null(ctx.live);
+    assert_true(ctx.use_ffmpeg);
+    assert_non_null(ctx.yuv_frame);
+    assert_null(ctx.source_buffer);
+
+    /* No stream yet: the same frame is handed back for re-sending. */
+    AVFrame *before = ctx.yuv_frame;
+    assert_true(ffmpeg_decode_next_frame(&ctx));
+    assert_ptr_equal(ctx.yuv_frame, before);
+
+    close_ffmpeg_source(&ctx);
+    assert_null(ctx.live);
+    assert_null(ctx.yuv_frame);
+}
+
+static void test_load_video_source_rtsp_url_ending_raw_is_not_raw_yuv(void **state)
+{
+    (void)state;
+    struct dvledtx_context app;
+    init_rtsp_app(&app);
+    strncpy(app.tx_url, "rtsp://127.0.0.1:1/cam.raw", sizeof(app.tx_url) - 1);
+
+    struct st20p_tx_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.app = &app;
+
+    assert_int_equal(load_video_source(&ctx, app.tx_url), 0);
+    assert_non_null(ctx.live);
+    close_ffmpeg_source(&ctx);
+}
+
+static void test_shared_rtsp_open_close(void **state)
+{
+    (void)state;
+    struct dvledtx_context app;
+    init_rtsp_app(&app);
+
+    struct shared_decode_ctx dec;
+    memset(&dec, 0, sizeof(dec));
+    dec.app = &app;
+
+    assert_int_equal(open_shared_ffmpeg(&dec, app.tx_url), 0);
+    assert_non_null(dec.live);
+    assert_non_null(dec.yuv_frame);
+    assert_null(dec.fmt_ctx);
+
+    close_shared_ffmpeg(&dec);
+    assert_null(dec.live);
+    assert_null(dec.yuv_frame);
+}
+
+static void test_live_source_stops_on_global_exit(void **state)
+{
+    (void)state;
+    struct dvledtx_context app;
+    init_rtsp_app(&app);
+    app.rtsp_reconnect_ms = 30000;  /* would sleep for 30 s without the exit check */
+
+    AVFrame *frame = NULL;
+    struct live_source *ls = live_source_start(&app, "test", &frame);
+    assert_non_null(ls);
+    usleep(200 * 1000);
+
+    session_manager_request_exit();
+    int64_t t0 = mono_ms();
+    live_source_stop(ls);
+    session_manager_reset_exit();
+    assert_true(mono_ms() - t0 < 1000);
+    av_frame_free(&frame);
+}
+
+/* ==========================================================================
  * main
  * ========================================================================== */
 
@@ -518,6 +656,13 @@ int main(void)
 
         /* --- ffmpeg_decode_next_frame --- */
         cmocka_unit_test(test_ffmpeg_decode_next_frame_null_ctx_returns_false),
+
+        /* --- live RTSP source --- */
+        cmocka_unit_test(test_live_source_unreachable_sends_black_and_stops_fast),
+        cmocka_unit_test(test_load_video_source_rtsp_starts_live_source),
+        cmocka_unit_test(test_load_video_source_rtsp_url_ending_raw_is_not_raw_yuv),
+        cmocka_unit_test(test_shared_rtsp_open_close),
+        cmocka_unit_test(test_live_source_stops_on_global_exit),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

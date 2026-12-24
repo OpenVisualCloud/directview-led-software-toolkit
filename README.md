@@ -502,7 +502,9 @@ bash scripts/test.sh --no-coverage  # tests only
 
 The script builds into `build-tests/` and runs every test with `meson test`. dvledrx X11/session
 tests run under `xvfb-run`. dvledtx screen-capture success tests run only when a live X display is
-detected (or `DVLED_TEST_DISPLAY` is set to an x11grab source such as `:99.0+0,0`).
+detected (or `DVLED_TEST_DISPLAY` is set to an x11grab source such as `:99.0+0,0`). The dvledtx
+RTSP live-stream test runs only when `DVLED_TEST_RTSP_URL` points at a reachable `rtsp://` stream;
+the other RTSP tests need no server.
 
 ## Troubleshooting
 

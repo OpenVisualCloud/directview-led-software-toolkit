@@ -16,6 +16,14 @@
 #define IP_STR_LEN        INET_ADDRSTRLEN
 #define IP_ADDR_BYTES     4
 
+/* RTSP input limits (milliseconds) */
+#define RTSP_DEFAULT_TIMEOUT_MS    5000
+#define RTSP_MIN_TIMEOUT_MS        500
+#define RTSP_MAX_TIMEOUT_MS        60000
+#define RTSP_DEFAULT_RECONNECT_MS  1000
+#define RTSP_MIN_RECONNECT_MS      100
+#define RTSP_MAX_RECONNECT_MS      30000
+
 /* Per-NIC configuration (one element per interface) */
 struct nic_config {
   char    port[PORT_NAME_LEN];        /* DPDK NIC PCI BDF */
@@ -65,7 +73,13 @@ struct dvledtx_context {
   /* Session controls */
   int st20p_sessions;
   bool use_screen_capture;
+  bool use_rtsp;              /* tx_url is a live rtsp:// stream */
   bool exit;
+
+  /* RTSP input (input_mode "rtsp"), see src/ffmpeg/ffmpeg_decoder.c */
+  bool rtsp_tcp;              /* interleaved RTP over the RTSP TCP connection */
+  int  rtsp_timeout_ms;       /* no video for this long = stream lost */
+  int  rtsp_reconnect_ms;     /* first reconnect delay, doubles up to 10 s (or this value if larger) */
   bool force_dhcp;
   int test_time_s;
 
